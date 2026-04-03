@@ -1,0 +1,75 @@
+name: thermal_printer_app
+description: Aplikasi Android Flutter untuk mencetak ke thermal printer via Bluetooth, WiFi, dan USB.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # State Management
+  provider: ^6.1.2
+
+  # ESC/POS
+  esc_pos_utils_plus: ^2.0.0
+
+  # Bluetooth Classic (SPP)
+  flutter_bluetooth_serial: ^0.4.0
+
+  # Image processing
+  image: ^4.1.7
+
+  # Barcode & QR Code
+  qr_flutter: ^4.1.0
+
+  # Screenshot / Preview
+  screenshot: ^2.1.0
+
+  # USB OTG
+  usb_serial: ^0.5.0
+
+  # Permissions
+  permission_handler: ^11.3.1
+
+  # Image Picker
+  image_picker: ^1.1.2
+
+  # PDF rendering (render halaman PDF ke gambar)
+  pdfrx: ^1.0.0
+
+  # File picker (pilih file PDF dari storage)
+  file_picker: ^8.0.0
+
+  # Theme persistence
+  shared_preferences: ^2.3.0
+
+  # Receive shared files/images from other apps (e.g. share from mobile banking)
+  receive_sharing_intent: ^1.8.0
+
+  # Deep Link / URI Scheme handler (integrasi dengan KasirToko)
+  app_links: ^6.4.0
+
+  # Background Service untuk print tanpa buka aplikasi
+  flutter_background_service: ^5.1.0
+
+  # System Alert Window untuk dialog popup di atas aplikasi lain
+  system_alert_window: ^2.0.4
+
+  # UI extras
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+
+dependency_overrides:
+  # Local copy dengan namespace fix untuk AGP 8+
+  flutter_bluetooth_serial:
+    path: ./packages/flutter_bluetooth_serial

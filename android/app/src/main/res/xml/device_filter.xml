@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- USB Printer class = 7 -->
+    <usb-device class="7" />
+    <!-- Common thermal printer vendor IDs -->
+    <usb-device vendor-id="1305" />  <!-- Epson -->
+    <usb-device vendor-id="1659" />  <!-- Star Micronics -->
+    <usb-device vendor-id="6491" />  <!-- Bixolon -->
+    <usb-device vendor-id="1406" />  <!-- Citizen -->
+    <usb-device vendor-id="1351" />  <!-- Zebra -->
+</resources>
