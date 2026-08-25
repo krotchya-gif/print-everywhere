@@ -1,14 +1,17 @@
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
 import '../models/printer_device.dart';
+import 'printer_transport.dart';
 
-class BluetoothPrinterService {
+class BluetoothPrinterService implements PrinterTransport {
   BluetoothConnection? _connection;
   PrinterDevice? _connectedDevice;
 
+  @override
   bool get isConnected =>
       _connection != null && (_connection?.isConnected ?? false);
 
+  @override
   PrinterDevice? get connectedDevice => _connectedDevice;
 
   /// Ambil daftar perangkat Bluetooth yang sudah di-pair
@@ -37,8 +40,7 @@ class BluetoothPrinterService {
     try {
       await disconnect();
 
-      _connection = await BluetoothConnection.toAddress(device.address)
-          .timeout(
+      _connection = await BluetoothConnection.toAddress(device.address).timeout(
         const Duration(seconds: 15),
         onTimeout: () => throw Exception(
           'Koneksi timeout (15 detik). Pastikan printer menyala dan dalam jangkauan.',
@@ -68,7 +70,8 @@ class BluetoothPrinterService {
 
   /// Connect menggunakan PrinterDevice
   Future<bool> connectDevice(PrinterDevice device) async {
-    final btDevice = BluetoothDevice(address: device.address, name: device.name);
+    final btDevice =
+        BluetoothDevice(address: device.address, name: device.name);
     final result = await connect(btDevice);
     if (result) {
       _connectedDevice = device.copyWith(isConnected: true);
@@ -77,6 +80,7 @@ class BluetoothPrinterService {
   }
 
   /// Kirim data bytes ke printer
+  @override
   Future<bool> sendData(Uint8List data) async {
     if (!isConnected || _connection == null) {
       throw Exception('Printer tidak terhubung');
@@ -92,14 +96,18 @@ class BluetoothPrinterService {
   }
 
   /// Putuskan koneksi
+  @override
   Future<void> disconnect() async {
     try {
       await _connection?.close();
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[BluetoothService] Error during disconnect: $e');
+    }
     _connection = null;
     _connectedDevice = null;
   }
 
+  @override
   void dispose() {
     disconnect();
   }

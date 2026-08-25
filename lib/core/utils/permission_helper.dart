@@ -1,7 +1,24 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 class PermissionHelper {
+  static const _platform =
+      MethodChannel('com.printeverywhere.app/print_service');
+
+  /// Ambil Android API level dari native (akurat; Platform.operatingSystemVersion
+  /// hanya memberi versi kernel). Return null bila bukan Android / channel gagal.
+  static Future<int?> androidSdkInt() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _platform.invokeMethod<int>('getAndroidSdkInt');
+    } on PlatformException catch (e) {
+      debugPrint('[PermissionHelper] getAndroidSdkInt failed: ${e.code}');
+      return null;
+    }
+  }
+
   /// Request permission Bluetooth (works for Android 6–14+)
   static Future<bool> requestBluetoothPermissions() async {
     if (!Platform.isAndroid) return true;
@@ -18,7 +35,11 @@ class PermissionHelper {
 
     if (newGranted) return true;
 
-    // Fallback: Android 6–11 (Permission.bluetooth + location)
+    // Fallback legacy HANYA untuk Android 6–11 — Android 12+ tidak boleh
+    // dimintai ACCESS_FINE_LOCATION hanya demi Bluetooth.
+    final sdk = await androidSdkInt();
+    if (sdk == null || sdk >= 31) return false;
+
     final oldStatuses = await [
       Permission.bluetooth,
       Permission.location,
@@ -109,6 +130,16 @@ class PermissionHelper {
     // Android 13+ tanpa permission apapun → system picker masih bisa dipakai
     // file_picker menggunakan ACTION_OPEN_DOCUMENT yang tidak butuh permission
     return true;
+  }
+
+  /// Request izin notifikasi (Android 13+ / POST_NOTIFICATIONS).
+  /// Diperlukan agar notifikasi foreground service (print service) tampil.
+  /// Di Android < 13 selalu granted.
+  static Future<bool> requestNotificationPermission() async {
+    if (!Platform.isAndroid) return true;
+
+    final status = await Permission.notification.request();
+    return status.isGranted;
   }
 
   /// Buka settings app untuk user grant permission secara manual

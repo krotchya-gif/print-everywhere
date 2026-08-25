@@ -1,13 +1,16 @@
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:usb_serial/usb_serial.dart';
 import '../models/printer_device.dart';
+import 'printer_transport.dart';
 
-class UsbPrinterService {
+class UsbPrinterService implements PrinterTransport {
   UsbPort? _port;
   PrinterDevice? _connectedDevice;
 
+  @override
   bool get isConnected => _port != null;
 
+  @override
   PrinterDevice? get connectedDevice => _connectedDevice;
 
   /// Ambil daftar USB devices yang terdeteksi
@@ -68,16 +71,20 @@ class UsbPrinterService {
   Future<bool> connectDevice(PrinterDevice device) async {
     final devices = await getDevices();
     final addressParts = device.address.replaceFirst('USB:', '').split(':');
-    final deviceId = addressParts.isNotEmpty ? int.tryParse(addressParts[0]) : null;
+    final deviceId =
+        addressParts.isNotEmpty ? int.tryParse(addressParts[0]) : null;
 
     UsbDevice? target;
     if (deviceId != null) {
       try {
         target = devices.firstWhere((d) => d.deviceId == deviceId);
-      } catch (_) {}
+      } on StateError {
+        throw Exception(
+          'USB printer tersimpan (ID: $deviceId) tidak ditemukan. '
+          'Pilih device USB dari daftar.',
+        );
+      }
     }
-    target ??= devices.isNotEmpty ? devices.first : null;
-
     if (target == null) {
       throw Exception('USB printer tidak ditemukan');
     }
@@ -86,6 +93,7 @@ class UsbPrinterService {
   }
 
   /// Kirim data bytes ke printer
+  @override
   Future<bool> sendData(Uint8List data) async {
     if (_port == null) {
       throw Exception('Printer tidak terhubung');
@@ -100,14 +108,18 @@ class UsbPrinterService {
   }
 
   /// Putuskan koneksi
+  @override
   Future<void> disconnect() async {
     try {
       await _port?.close();
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[UsbService] Error during disconnect: $e');
+    }
     _port = null;
     _connectedDevice = null;
   }
 
+  @override
   void dispose() {
     disconnect();
   }

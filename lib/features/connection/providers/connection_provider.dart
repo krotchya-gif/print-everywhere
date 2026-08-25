@@ -7,9 +7,18 @@ import '../models/printer_device.dart';
 import '../services/bluetooth_service.dart';
 import '../services/wifi_service.dart';
 import '../services/usb_service.dart';
+import '../services/printer_transport.dart';
+import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/permission_helper.dart';
 
-enum ConnectionState { idle, scanning, connecting, connected, reconnecting, error }
+enum ConnectionState {
+  idle,
+  scanning,
+  connecting,
+  connected,
+  reconnecting,
+  error
+}
 
 class ConnectionProvider extends ChangeNotifier {
   final BluetoothPrinterService _btService = BluetoothPrinterService();
@@ -42,6 +51,23 @@ class ConnectionProvider extends ChangeNotifier {
   WifiPrinterService get wifiService => _wifiService;
   UsbPrinterService get usbService => _usbService;
 
+  /// Transport aktif sesuai tipe koneksi printer saat ini.
+  /// Null bila belum ada printer aktif / tipe tidak dikenal.
+  /// Konsumen (mis. PrinterService) cukup bergantung pada abstraksi
+  /// [PrinterTransport], bukan pada service konkret.
+  PrinterTransport? get activeTransport {
+    switch (_activePrinter?.connectionType) {
+      case ConnectionType.bluetooth:
+        return _btService;
+      case ConnectionType.wifi:
+        return _wifiService;
+      case ConnectionType.usb:
+        return _usbService;
+      case null:
+        return null;
+    }
+  }
+
   // ─── Auto-reconnect ────────────────────────────────────────────────────────
 
   /// Coba hubungkan ulang ke printer terakhir yang digunakan.
@@ -60,17 +86,21 @@ class ConnectionProvider extends ChangeNotifier {
 
       switch (saved.connectionType) {
         case ConnectionType.bluetooth:
-          final hasPermission = await PermissionHelper.requestBluetoothPermissions();
+          final hasPermission =
+              await PermissionHelper.requestBluetoothPermissions();
           if (!hasPermission) break;
-          success = await _btService
-              .connectDevice(saved)
-              .timeout(const Duration(seconds: 12), onTimeout: () => false);
+          success = await _btService.connectDevice(saved).timeout(
+                const Duration(
+                    seconds: AppConstants.bluetoothConnectTimeoutSec),
+                onTimeout: () => false,
+              );
           if (success) _activePrinter = saved.copyWith(isConnected: true);
 
         case ConnectionType.wifi:
-          success = await _wifiService
-              .connectDevice(saved)
-              .timeout(const Duration(seconds: 6), onTimeout: () => false);
+          success = await _wifiService.connectDevice(saved).timeout(
+                const Duration(seconds: AppConstants.wifiConnectTimeoutSec),
+                onTimeout: () => false,
+              );
           if (success) _activePrinter = saved.copyWith(isConnected: true);
 
         case ConnectionType.usb:
@@ -106,7 +136,8 @@ class ConnectionProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final hasPermission = await PermissionHelper.requestBluetoothPermissions();
+      final hasPermission =
+          await PermissionHelper.requestBluetoothPermissions();
       if (!hasPermission) {
         _setError('Permission Bluetooth ditolak');
         return;
@@ -245,7 +276,11 @@ class ConnectionProvider extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kLastPrinterKey, jsonEncode(device.toMap()));
-    } catch (_) {}
+    } on FormatException catch (e) {
+      debugPrint('[ConnectionProvider] Failed to serialize printer: $e');
+    } catch (e) {
+      debugPrint('[ConnectionProvider] Failed to persist last printer: $e');
+    }
   }
 
   Future<PrinterDevice?> _loadSavedPrinter() async {
@@ -254,7 +289,13 @@ class ConnectionProvider extends ChangeNotifier {
       final json = prefs.getString(_kLastPrinterKey);
       if (json == null) return null;
       return PrinterDevice.fromMap(jsonDecode(json) as Map<String, dynamic>);
-    } catch (_) {
+    } on FormatException catch (e) {
+      // Data tersimpan korup → reset agar tidak gagal berulang.
+      debugPrint('[ConnectionProvider] Corrupt saved printer, resetting: $e');
+      await _clearSavedPrinter();
+      return null;
+    } catch (e) {
+      debugPrint('[ConnectionProvider] Failed to load saved printer: $e');
       return null;
     }
   }
@@ -263,7 +304,9 @@ class ConnectionProvider extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_kLastPrinterKey);
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ConnectionProvider] Failed to clear saved printer: $e');
+    }
   }
 
   // ─── Saved Printers List ───────────────────────────────────────────────────
@@ -275,20 +318,53 @@ class ConnectionProvider extends ChangeNotifier {
       final jsonList = prefs.getStringList(_kSavedPrintersKey);
       if (jsonList != null) {
         _savedPrinters = jsonList
-            .map((json) => PrinterDevice.fromMap(jsonDecode(json) as Map<String, dynamic>))
+            .map((json) =>
+                PrinterDevice.fromMap(jsonDecode(json) as Map<String, dynamic>))
             .toList();
         notifyListeners();
       }
-    } catch (_) {}
+    } on FormatException catch (e) {
+      // Ada entri korup → buang semuanya & reset (data tidak valid).
+      debugPrint(
+          '[ConnectionProvider] Corrupt saved printers list, resetting: $e');
+      _savedPrinters = [];
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kSavedPrintersKey);
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[ConnectionProvider] Failed to load saved printers: $e');
+    }
+  }
+
+  /// Update data printer tersimpan (mis. custom init/reset command),
+  /// termasuk last-printer bila yang diedit sedang aktif.
+  Future<void> updateSavedPrinter(PrinterDevice device) async {
+    final index = _savedPrinters.indexWhere((p) => p.address == device.address);
+    if (index >= 0) {
+      _savedPrinters[index] = device;
+    } else {
+      _savedPrinters.add(device);
+    }
+    final isActive = _activePrinter?.address == device.address;
+    if (isActive) {
+      _activePrinter = device.copyWith(isConnected: true);
+    }
+    notifyListeners();
+
+    await _addToSavedPrinters(device);
+    if (isActive && _activePrinter != null) {
+      await _savePrinter(_activePrinter!);
+    }
   }
 
   /// Tambah printer ke daftar tersimpan (jika belum ada)
   Future<void> _addToSavedPrinters(PrinterDevice device) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      
+
       // Cek apakah printer sudah ada (berdasarkan address)
-      final existingIndex = _savedPrinters.indexWhere((p) => p.address == device.address);
+      final existingIndex =
+          _savedPrinters.indexWhere((p) => p.address == device.address);
       if (existingIndex >= 0) {
         // Update printer yang sudah ada
         _savedPrinters[existingIndex] = device;
@@ -296,12 +372,17 @@ class ConnectionProvider extends ChangeNotifier {
         // Tambah printer baru
         _savedPrinters.add(device);
       }
-      
+
       // Simpan ke SharedPreferences
-      final jsonList = _savedPrinters.map((p) => jsonEncode(p.toMap())).toList();
+      final jsonList =
+          _savedPrinters.map((p) => jsonEncode(p.toMap())).toList();
       await prefs.setStringList(_kSavedPrintersKey, jsonList);
       notifyListeners();
-    } catch (_) {}
+    } on FormatException catch (e) {
+      debugPrint('[ConnectionProvider] Failed to serialize printer list: $e');
+    } catch (e) {
+      debugPrint('[ConnectionProvider] Failed to save printer list: $e');
+    }
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────

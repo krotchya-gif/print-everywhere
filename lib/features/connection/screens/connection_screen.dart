@@ -3,8 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
 import 'package:usb_serial/usb_serial.dart';
-import '../providers/connection_provider.dart'
-    hide ConnectionState;
+import '../providers/connection_provider.dart' hide ConnectionState;
 import '../providers/connection_provider.dart' as cp;
 import '../models/printer_device.dart';
 import '../../../core/constants/app_constants.dart';
@@ -21,8 +20,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final _ipController = TextEditingController();
-  final _portController = TextEditingController(
-      text: AppConstants.defaultWifiPort.toString());
+  final _portController =
+      TextEditingController(text: AppConstants.defaultWifiPort.toString());
   PrinterWidth _selectedWidth = PrinterWidth.mm58;
 
   // Bluetooth state
@@ -38,7 +37,21 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     // Cek Bluetooth & scan otomatis saat pertama buka
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkAndInitBluetooth();
+      _prefillPaperWidth();
     });
+  }
+
+  /// Prefill lebar kertas dari printer aktif/tersimpan —
+  /// jangan tanya user tiap kali (B5).
+  void _prefillPaperWidth() {
+    final conn = context.read<ConnectionProvider>();
+    final width = conn.activePrinter?.paperWidth ??
+        (conn.savedPrinters.isNotEmpty
+            ? conn.savedPrinters.first.paperWidth
+            : null);
+    if (width != null && width != _selectedWidth && mounted) {
+      setState(() => _selectedWidth = width);
+    }
   }
 
   void _onTabChanged() {
@@ -190,7 +203,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             Expanded(
               child: Text(
                 'Terhubung: ${provider.activePrinter!.name}',
-                style: const TextStyle(color: Colors.green, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                    color: Colors.green, fontWeight: FontWeight.w600),
               ),
             ),
             TextButton(
@@ -272,7 +286,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             _buildWarningBanner(
               icon: Icons.lock_outline,
               color: Colors.red,
-              message: 'Izin Bluetooth ditolak. Buka pengaturan untuk mengizinkan akses Bluetooth.',
+              message:
+                  'Izin Bluetooth ditolak. Buka pengaturan untuk mengizinkan akses Bluetooth.',
               actionLabel: 'Buka Pengaturan',
               onAction: () async {
                 await PermissionHelper.openPermissionSettings();
@@ -313,10 +328,12 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               ],
             ),
             const SizedBox(height: 8),
-            if (provider.btDevices.isEmpty && provider.state != cp.ConnectionState.scanning)
+            if (provider.btDevices.isEmpty &&
+                provider.state != cp.ConnectionState.scanning)
               _buildEmptyState(
                 icon: Icons.bluetooth_disabled,
-                message: 'Tidak ada perangkat Bluetooth.\nPastikan printer sudah di-pair di Pengaturan HP.',
+                message:
+                    'Tidak ada perangkat Bluetooth.\nPastikan printer sudah di-pair di Pengaturan HP.',
                 onRetry: () => provider.scanBluetoothDevices(),
               )
             else
@@ -363,7 +380,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     );
   }
 
-  Widget _buildBtDeviceCard(BluetoothDevice device, ConnectionProvider provider) {
+  Widget _buildBtDeviceCard(
+      BluetoothDevice device, ConnectionProvider provider) {
     final isActive = provider.activePrinter?.address == device.address;
     final isConnecting = provider.state == cp.ConnectionState.connecting;
 
@@ -407,7 +425,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   Text(
                     device.address,
                     style: TextStyle(
-                        fontSize: 12, color: Colors.grey.shade500),
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant),
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
                   ),
@@ -418,8 +437,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             // Action — hard constrained width
             if (isActive)
               Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 10, vertical: 5),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
                   color: Colors.green,
                   borderRadius: BorderRadius.circular(20),
@@ -450,11 +469,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                       ? const SizedBox(
                           width: 16,
                           height: 16,
-                          child:
-                              CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('Hubungkan',
-                          style: TextStyle(fontSize: 12)),
+                      : const Text('Hubungkan', style: TextStyle(fontSize: 12)),
                 ),
               ),
           ],
@@ -501,7 +518,10 @@ class _ConnectionScreenState extends State<ConnectionScreen>
 
           Text(
             'Alamat Printer',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+            style: Theme.of(context)
+                .textTheme
+                .titleMedium
+                ?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -510,7 +530,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               labelText: 'IP Address',
               hintText: '192.168.1.100',
               prefixIcon: const Icon(Icons.wifi),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
             ),
             keyboardType: TextInputType.number,
             inputFormatters: [
@@ -524,7 +545,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               labelText: 'Port',
               hintText: '9100',
               prefixIcon: const Icon(Icons.numbers),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
             ),
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
@@ -538,7 +560,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   ? const SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white),
                     )
                   : const Icon(Icons.link),
               label: Text(isConnecting ? 'Menghubungkan...' : 'Hubungkan'),
@@ -547,7 +570,10 @@ class _ConnectionScreenState extends State<ConnectionScreen>
           const SizedBox(height: 16),
           Text(
             'Port default thermal printer adalah 9100',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: Colors.grey),
           ),
         ],
       ),
@@ -556,7 +582,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
 
   void _connectWifi() {
     final host = _ipController.text.trim();
-    final port = int.tryParse(_portController.text.trim()) ?? AppConstants.defaultWifiPort;
+    final port = int.tryParse(_portController.text.trim()) ??
+        AppConstants.defaultWifiPort;
 
     if (host.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -565,7 +592,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       return;
     }
 
-    context.read<ConnectionProvider>().connectWifi(host, port, paperWidth: _selectedWidth);
+    context
+        .read<ConnectionProvider>()
+        .connectWifi(host, port, paperWidth: _selectedWidth);
   }
 
   // ─── USB Tab ────────────────────────────────────────────────────────────────
@@ -606,7 +635,10 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             children: [
               Text(
                 'USB Devices',
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                style: Theme.of(context)
+                    .textTheme
+                    .titleMedium
+                    ?.copyWith(fontWeight: FontWeight.bold),
               ),
               const Spacer(),
               if (provider.state == cp.ConnectionState.scanning)
@@ -624,10 +656,12 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             ],
           ),
           const SizedBox(height: 8),
-          if (provider.usbDevices.isEmpty && provider.state != cp.ConnectionState.scanning)
+          if (provider.usbDevices.isEmpty &&
+              provider.state != cp.ConnectionState.scanning)
             _buildEmptyState(
               icon: Icons.usb_off,
-              message: 'Tidak ada USB printer terdeteksi.\nPastikan kabel OTG sudah terhubung ke HP.',
+              message:
+                  'Tidak ada USB printer terdeteksi.\nPastikan kabel OTG sudah terhubung ke HP.',
               onRetry: () => provider.scanUsbDevices(),
             )
           else
@@ -651,8 +685,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               radius: 20,
               backgroundColor: Theme.of(context).colorScheme.primaryContainer,
               child: Icon(Icons.usb,
-                  size: 20,
-                  color: Theme.of(context).colorScheme.primary),
+                  size: 20, color: Theme.of(context).colorScheme.primary),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -670,7 +703,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   Text(
                     'VID: ${device.vid} | PID: ${device.pid}',
                     style: TextStyle(
-                        fontSize: 12, color: Colors.grey.shade500),
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant),
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
                   ),
@@ -684,8 +718,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               child: ElevatedButton(
                 onPressed: isConnecting
                     ? null
-                    : () => provider.connectUsb(device,
-                        paperWidth: _selectedWidth),
+                    : () =>
+                        provider.connectUsb(device, paperWidth: _selectedWidth),
                 style: ElevatedButton.styleFrom(
                   padding: EdgeInsets.zero,
                   shape: RoundedRectangleBorder(
@@ -697,8 +731,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Text('Hubungkan',
-                        style: TextStyle(fontSize: 12)),
+                    : const Text('Hubungkan', style: TextStyle(fontSize: 12)),
               ),
             ),
           ],
@@ -742,7 +775,12 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 64, color: Colors.grey.shade400),
+            Icon(icon,
+                size: 64,
+                color: Theme.of(context)
+                    .colorScheme
+                    .onSurfaceVariant
+                    .withValues(alpha: 0.4)),
             const SizedBox(height: 16),
             Text(
               message,
