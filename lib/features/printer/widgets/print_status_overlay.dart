@@ -16,8 +16,7 @@ class PrintStatusOverlay extends StatelessWidget {
     final isSuccess = provider.status == PrintStatus.success;
     final color = isSuccess ? Colors.green : Colors.red;
     final icon = isSuccess ? Icons.check_circle : Icons.error;
-    final message =
-        isSuccess ? provider.successMessage : provider.errorMessage;
+    final message = isSuccess ? provider.successMessage : provider.errorMessage;
 
     return Positioned(
       bottom: 80,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -7,15 +8,20 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:image/image.dart' as img;
 import '../providers/printer_provider.dart';
 import '../utils/image_processor.dart';
+import '../widgets/dithering_picker.dart';
 import '../widgets/print_status_overlay.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/permission_helper.dart';
+import '../../../core/utils/dialogs.dart' show showRationaleDialog;
 import '../../connection/models/printer_device.dart';
 import '../../connection/providers/connection_provider.dart';
-import '../../connection/screens/connection_screen.dart';
+import '../../connection/widgets/connection_banner.dart';
 
 class PrintPdfScreen extends StatefulWidget {
-  const PrintPdfScreen({super.key});
+  const PrintPdfScreen({super.key, this.initialPath});
+
+  /// Path PDF dari share intent / deep link (opsional).
+  final String? initialPath;
 
   @override
   State<PrintPdfScreen> createState() => _PrintPdfScreenState();
@@ -26,63 +32,27 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
   String? _pdfName;
   int _pageCount = 0;
   bool _isLoading = false;
-  
+
   // Preview & dithering
   img.Image? _firstPageImage;
+  Uint8List?
+      _firstPageOriginalBytes; // cache encodePng (JANGAN encode di build())
   Uint8List? _previewBytes;
   bool _isGeneratingPreview = false;
   DitheringAlgorithm _selectedAlgorithm = DitheringAlgorithm.floydSteinberg;
   bool _showDithered = true;
   int _currentPreviewPage = 1;
 
-  /// Map algoritma ke label dan deskripsi UI
-  static const Map<DitheringAlgorithm, _AlgorithmInfo> _algorithmInfo = {
-    DitheringAlgorithm.floydSteinberg: _AlgorithmInfo(
-      label: 'Floyd Steinberg',
-      description: 'Error diffusion klasik, terbaik untuk foto & dokumen',
-      icon: Icons.photo,
-    ),
-    DitheringAlgorithm.blackAndWhite: _AlgorithmInfo(
-      label: 'Black & White',
-      description: 'Simple threshold, tanpa dithering',
-      icon: Icons.contrast,
-    ),
-    DitheringAlgorithm.bayerMatrix: _AlgorithmInfo(
-      label: 'Bayer Matrix',
-      description: 'Ordered dithering dengan pola dot',
-      icon: Icons.grid_on,
-    ),
-    DitheringAlgorithm.sketch: _AlgorithmInfo(
-      label: 'Sketch',
-      description: 'Edge detection untuk efek gambar tangan',
-      icon: Icons.brush,
-    ),
-    DitheringAlgorithm.atkinson: _AlgorithmInfo(
-      label: 'Atkinson',
-      description: 'Error diffusion Apple Mac, garis tajam',
-      icon: Icons.branding_watermark,
-    ),
-    DitheringAlgorithm.burkes: _AlgorithmInfo(
-      label: 'Burkes',
-      description: 'Variasi Floyd-Steinberg dengan radius lebar',
-      icon: Icons.texture,
-    ),
-    DitheringAlgorithm.sierra: _AlgorithmInfo(
-      label: 'Sierra',
-      description: 'Error diffusion dengan radius lebih lebar',
-      icon: Icons.blur_on,
-    ),
-    DitheringAlgorithm.jarvisJudiceNinke: _AlgorithmInfo(
-      label: 'Jarvis-Judice-Ninke',
-      description: 'Terbaik untuk teks struk, lebih tajam dari Floyd-Steinberg',
-      icon: Icons.auto_fix_high,
-    ),
-    DitheringAlgorithm.stucki: _AlgorithmInfo(
-      label: 'Stucki',
-      description: 'Alternatif JJN, grain lebih halus untuk logo',
-      icon: Icons.grain,
-    ),
-  };
+  @override
+  void initState() {
+    super.initState();
+    final path = widget.initialPath;
+    if (path != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_openPdfAt(path, name: path.split('/').last));
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -92,7 +62,8 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
         children: [
           _buildBody(),
           Consumer<PrinterProvider>(
-            builder: (_, provider, __) => PrintStatusOverlay(provider: provider),
+            builder: (_, provider, __) =>
+                PrintStatusOverlay(provider: provider),
           ),
         ],
       ),
@@ -103,7 +74,7 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
     return ListView(
       padding: const EdgeInsets.all(AppConstants.defaultPadding),
       children: [
-        _buildConnectionBanner(),
+        const ConnectionBanner(),
         const SizedBox(height: 12),
         _buildFilePicker(),
         const SizedBox(height: 20),
@@ -124,65 +95,6 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
     );
   }
 
-  Widget _buildConnectionBanner() {
-    return Consumer<ConnectionProvider>(
-      builder: (_, provider, __) {
-        if (provider.isConnected) return const SizedBox.shrink();
-
-        if (provider.isReconnecting) {
-          return _Banner(
-            color: Colors.orange.shade50,
-            borderColor: Colors.orange.shade200,
-            child: Row(
-              children: [
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Menghubungkan ke ${provider.reconnectingName}...',
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
-
-        return _Banner(
-          color: Colors.amber.shade50,
-          borderColor: Colors.amber.shade200,
-          child: Row(
-            children: [
-              Icon(Icons.print_disabled,
-                  color: Colors.amber.shade700, size: 20),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Printer belum terhubung',
-                  style: TextStyle(
-                      color: Colors.amber.shade800,
-                      fontWeight: FontWeight.w500),
-                ),
-              ),
-              TextButton(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const ConnectionScreen()),
-                ),
-                child: const Text('Hubungkan'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
   Widget _buildFilePicker() {
     return GestureDetector(
       onTap: _isLoading ? null : _pickFile,
@@ -196,7 +108,8 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
             width: 2,
           ),
         ),
-        child: _pdfFile != null ? _buildFileSelectedView() : _buildFileEmptyView(),
+        child:
+            _pdfFile != null ? _buildFileSelectedView() : _buildFileEmptyView(),
       ),
     );
   }
@@ -222,7 +135,10 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
         Text(
           'Format: .pdf',
           style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+            color: Theme.of(context)
+                .colorScheme
+                .onSurfaceVariant
+                .withValues(alpha: 0.6),
             fontSize: 13,
           ),
         ),
@@ -244,7 +160,8 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
               children: [
                 Text(
                   _pdfName ?? 'File PDF',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 15),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -326,7 +243,8 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
             color: Colors.grey.shade100,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.3),
+              color:
+                  Theme.of(context).colorScheme.primary.withValues(alpha: 0.3),
               width: 2,
             ),
           ),
@@ -370,7 +288,9 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
       );
     }
 
-    if (_previewBytes == null || _firstPageImage == null) {
+    if (_previewBytes == null ||
+        _firstPageImage == null ||
+        _firstPageOriginalBytes == null) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -399,13 +319,29 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
                 )
               : ColorFiltered(
                   colorFilter: const ColorFilter.matrix([
-                    0.2126, 0.7152, 0.0722, 0, 0,
-                    0.2126, 0.7152, 0.0722, 0, 0,
-                    0.2126, 0.7152, 0.0722, 0, 0,
-                    0,      0,      0,      1, 0,
+                    0.2126,
+                    0.7152,
+                    0.0722,
+                    0,
+                    0,
+                    0.2126,
+                    0.7152,
+                    0.0722,
+                    0,
+                    0,
+                    0.2126,
+                    0.7152,
+                    0.0722,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
                   ]),
                   child: Image.memory(
-                    Uint8List.fromList(img.encodePng(_firstPageImage!)),
+                    _firstPageOriginalBytes!,
                     fit: BoxFit.contain,
                   ),
                 ),
@@ -431,7 +367,6 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
   }
 
   Widget _buildAlgorithmSelector() {
-    final info = _algorithmInfo[_selectedAlgorithm]!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -442,83 +377,26 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
               ),
         ),
         const SizedBox(height: 8),
-        _AlgorithmCard(
-          icon: info.icon,
-          label: info.label,
-          description: info.description,
+        AlgorithmCard(
+          algorithm: _selectedAlgorithm,
           onTap: _showAlgorithmPicker,
         ),
       ],
     );
   }
 
-  void _showAlgorithmPicker() {
-    showModalBottomSheet(
+  Future<void> _showAlgorithmPicker() async {
+    final selected = await showDitheringAlgorithmPicker(
       context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                child: Row(
-                  children: [
-                    Text(
-                      'PILIH KUALITAS CETAK',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.close),
-                      onPressed: () => Navigator.pop(ctx),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              ...DitheringAlgorithm.values.map((alg) {
-              final info = _algorithmInfo[alg]!;
-              final isSelected = alg == _selectedAlgorithm;
-              return ListTile(
-                leading: Icon(
-                  info.icon,
-                  color: isSelected
-                      ? Theme.of(context).colorScheme.primary
-                      : Colors.grey,
-                ),
-                title: Text(info.label),
-                subtitle: Text(
-                  info.description,
-                  style: const TextStyle(fontSize: 12),
-                ),
-                trailing: isSelected
-                    ? Icon(Icons.check,
-                        color: Theme.of(context).colorScheme.primary)
-                    : null,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  if (alg != _selectedAlgorithm) {
-                    setState(() {
-                      _selectedAlgorithm = alg;
-                      _previewBytes = null;
-                    });
-                    _generatePreview();
-                  }
-                },
-              );
-            }),
-            const SizedBox(height: 8),
-            ],
-          ),
-        ),
-      ),
+      current: _selectedAlgorithm,
+      title: 'PILIH KUALITAS CETAK',
     );
+    if (selected == null || selected == _selectedAlgorithm) return;
+    setState(() {
+      _selectedAlgorithm = selected;
+      _previewBytes = null;
+    });
+    _generatePreview();
   }
 
   Widget _buildProgressSection() {
@@ -569,7 +447,8 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
             ? const SizedBox(
                 width: 20,
                 height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: Colors.white),
               )
             : const Icon(Icons.print),
         label: Text(
@@ -646,35 +525,6 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
     );
   }
 
-  Future<bool> _showRationaleDialog({
-    required IconData icon,
-    required String title,
-    required String message,
-  }) async {
-    return await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => AlertDialog(
-            icon: Icon(icon, size: 40),
-            title: Text(title, textAlign: TextAlign.center),
-            content: Text(message, textAlign: TextAlign.center),
-            actionsAlignment: MainAxisAlignment.center,
-            actions: [
-              OutlinedButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Nanti'),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Izinkan'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-  }
-
   Future<void> _pickFile() async {
     // Android < 13 butuh READ_EXTERNAL_STORAGE; Android 13+ pakai system picker (tidak perlu permission)
     final needsPermission = !(await PermissionHelper.requestFilePermissions());
@@ -682,10 +532,12 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
 
     if (needsPermission) {
       // Tampilkan rationale dulu
-      final shouldRequest = await _showRationaleDialog(
+      final shouldRequest = await showRationaleDialog(
+        context,
         icon: Icons.folder_open,
         title: 'Izin Akses File',
-        message: 'Aplikasi membutuhkan akses penyimpanan untuk membuka file PDF yang akan dicetak.',
+        message:
+            'Aplikasi membutuhkan akses penyimpanan untuk membuka file PDF yang akan dicetak.',
       );
       if (!shouldRequest || !mounted) return;
 
@@ -694,7 +546,8 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
         if (!mounted) return;
         _showPermissionDialog(
           title: 'Izin Penyimpanan Diperlukan',
-          message: 'Akses penyimpanan ditolak. Buka Pengaturan untuk mengizinkan.',
+          message:
+              'Akses penyimpanan ditolak. Buka Pengaturan untuk mengizinkan.',
           onOpenSettings: () => PermissionHelper.openPermissionSettings(),
         );
         return;
@@ -709,29 +562,36 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
 
     if (result == null || result.files.single.path == null) return;
 
-    final path = result.files.single.path!;
+    await _openPdfAt(
+      result.files.single.path!,
+      name: result.files.single.name,
+    );
+  }
+
+  /// Buka PDF dari path (dipakai picker & share intent).
+  Future<void> _openPdfAt(String path, {String? name}) async {
     setState(() => _isLoading = true);
 
     try {
       final doc = await PdfDocument.openFile(path);
       final count = doc.pages.length;
-      
+
       // Render halaman pertama untuk preview
       if (count > 0) {
         await _renderPageForPreview(doc, 1);
       }
-      
+
       await doc.dispose();
 
       setState(() {
         _pdfFile = File(path);
-        _pdfName = result.files.single.name;
+        _pdfName = name ?? path.split('/').last;
         _pageCount = count;
         _currentPreviewPage = 1;
       });
-      
+
       // Generate preview dengan dithering
-      _generatePreview();
+      unawaited(_generatePreview());
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -745,18 +605,18 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
 
   Future<void> _renderPageForPreview(PdfDocument doc, int pageNumber) async {
     final page = doc.pages[pageNumber - 1];
-    
+
     // Render PDF dengan resolusi tinggi untuk kualitas lebih baik
     // Gunakan scale factor agar konten tidak terlalu kecil
     const scaleFactor = 2.0; // Render 2x untuk kualitas
     final renderWidth = (page.width * scaleFactor).toInt();
     final renderHeight = (page.height * scaleFactor).toInt();
-    
+
     final pageImage = await page.render(
       width: renderWidth,
       height: renderHeight,
     );
-    
+
     if (pageImage == null) return;
 
     _firstPageImage = img.Image.fromBytes(
@@ -765,14 +625,19 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
       bytes: pageImage.pixels.buffer,
       order: img.ChannelOrder.rgba,
     );
+    // Cache PNG original sekali per halaman preview (dipakai toggle
+    // "Lihat Asli") — jangan encode berulang di dalam build().
+    _firstPageOriginalBytes =
+        Uint8List.fromList(img.encodePng(_firstPageImage!));
   }
 
   Future<void> _refreshPreview() async {
     if (_pdfFile == null) return;
-    
+
     // Cycle ke halaman berikutnya
-    final nextPage = _currentPreviewPage >= _pageCount ? 1 : _currentPreviewPage + 1;
-    
+    final nextPage =
+        _currentPreviewPage >= _pageCount ? 1 : _currentPreviewPage + 1;
+
     setState(() {
       _isGeneratingPreview = true;
       _currentPreviewPage = nextPage;
@@ -782,7 +647,7 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
       final doc = await PdfDocument.openFile(_pdfFile!.path);
       await _renderPageForPreview(doc, nextPage);
       await doc.dispose();
-      
+
       await _generatePreview();
     } catch (e) {
       if (mounted) {
@@ -795,12 +660,15 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
 
   Future<void> _generatePreview() async {
     if (_firstPageImage == null) return;
-    
+
     setState(() => _isGeneratingPreview = true);
 
     final connProvider = context.read<ConnectionProvider>();
-    final paperWidth = connProvider.activePrinter?.paperWidth ?? PrinterWidth.mm58;
-    final printWidthPx = paperWidth == PrinterWidth.mm80 ? 576 : 384;
+    final paperWidth =
+        connProvider.activePrinter?.paperWidth ?? PrinterWidth.mm58;
+    final printWidthPx = paperWidth == PrinterWidth.mm80
+        ? AppConstants.paperWidth80Px
+        : AppConstants.paperWidth58Px;
 
     try {
       final bytes = await ImageProcessor.generatePreview(
@@ -808,7 +676,7 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
         printWidthPx: printWidthPx,
         algorithm: _selectedAlgorithm,
       );
-      
+
       if (mounted) {
         setState(() {
           _previewBytes = bytes;
@@ -830,135 +698,45 @@ class _PrintPdfScreenState extends State<PrintPdfScreen> {
 
     final path = _pdfFile!.path;
     final connProvider = context.read<ConnectionProvider>();
-    final paperWidth = connProvider.activePrinter?.paperWidth ?? PrinterWidth.mm58;
-    final printWidthPx = paperWidth == PrinterWidth.mm80 ? 576 : 384;
+    final paperWidth =
+        connProvider.activePrinter?.paperWidth ?? PrinterWidth.mm58;
+    final printWidthPx = paperWidth == PrinterWidth.mm80
+        ? AppConstants.paperWidth80Px
+        : AppConstants.paperWidth58Px;
 
-    await context.read<PrinterProvider>().printPdf(
-      totalPages: _pageCount,
-      algorithm: _selectedAlgorithm, // Pass algoritma yang dipilih
-      renderPage: (pageNumber) async {
-        final doc = await PdfDocument.openFile(path);
-        try {
-          final page = doc.pages[pageNumber - 1];
-          
-          // Render PDF dengan resolusi tinggi untuk kualitas optimal
-          final scaleFactor = 2.0;
-          final renderWidth = (page.width * scaleFactor).toInt();
-          final renderHeight = (page.height * scaleFactor).toInt();
-          
-          final pageImage = await page.render(
-            width: renderWidth,
-            height: renderHeight,
+    // Buka dokumen SEKALI untuk semua halaman (jangan openFile per halaman).
+    final doc = await PdfDocument.openFile(path);
+    if (!mounted) {
+      await doc.dispose();
+      return;
+    }
+    try {
+      await context.read<PrinterProvider>().printPdf(
+            totalPages: _pageCount,
+            algorithm: _selectedAlgorithm, // Pass algoritma yang dipilih
+            renderPage: (pageNumber) async {
+              final page = doc.pages[pageNumber - 1];
+
+              // Skala adaptif berdasarkan lebar printer target:
+              // render ~2x lebar cetak untuk kualitas dithering, jaga aspect ratio.
+              final scale = ((printWidthPx * 2) / page.width).clamp(1.0, 4.0);
+              final pageImage = await page.render(
+                width: (page.width * scale).toInt(),
+                height: (page.height * scale).toInt(),
+              );
+
+              if (pageImage == null) return null;
+
+              return img.Image.fromBytes(
+                width: pageImage.width,
+                height: pageImage.height,
+                bytes: pageImage.pixels.buffer,
+                order: img.ChannelOrder.rgba,
+              );
+            },
           );
-          
-          if (pageImage == null) return null;
-
-          return img.Image.fromBytes(
-            width: pageImage.width,
-            height: pageImage.height,
-            bytes: pageImage.pixels.buffer,
-            order: img.ChannelOrder.rgba,
-          );
-        } finally {
-          await doc.dispose();
-        }
-      },
-    );
-  }
-}
-
-// ── Helper Classes ─────────────────────────────────────────────────────────────
-
-class _Banner extends StatelessWidget {
-  const _Banner({
-    required this.color,
-    required this.borderColor,
-    required this.child,
-  });
-
-  final Color color;
-  final Color borderColor;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: borderColor),
-      ),
-      child: child,
-    );
-  }
-}
-
-class _AlgorithmInfo {
-  final String label;
-  final String description;
-  final IconData icon;
-
-  const _AlgorithmInfo({
-    required this.label,
-    required this.description,
-    required this.icon,
-  });
-}
-
-class _AlgorithmCard extends StatelessWidget {
-  const _AlgorithmCard({
-    required this.icon,
-    required this.label,
-    required this.description,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final String description;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: color, size: 28),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                      color: color,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    description,
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right, color: Colors.grey.shade400),
-          ],
-        ),
-      ),
-    );
+    } finally {
+      await doc.dispose();
+    }
   }
 }

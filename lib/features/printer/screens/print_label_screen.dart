@@ -42,7 +42,8 @@ class _PrintLabelScreenState extends State<PrintLabelScreen> {
         children: [
           _buildBody(),
           Consumer<PrinterProvider>(
-            builder: (_, provider, __) => PrintStatusOverlay(provider: provider),
+            builder: (_, provider, __) =>
+                PrintStatusOverlay(provider: provider),
           ),
         ],
       ),
@@ -106,7 +107,9 @@ class _PrintLabelScreenState extends State<PrintLabelScreen> {
         TextField(
           controller: _barcodeDataCtrl,
           decoration: _decoration(
-            _labelType == LabelType.qrCode ? 'Data QR Code *' : 'Data Barcode *',
+            _labelType == LabelType.qrCode
+                ? 'Data QR Code *'
+                : 'Data Barcode *',
             Icons.data_object,
           ),
           onChanged: (_) => setState(() {}),
@@ -249,14 +252,14 @@ class _PrintLabelScreenState extends State<PrintLabelScreen> {
     if (_labelType == LabelType.qrCode) {
       await provider.printQrCode(data: data, label: title);
     } else if (_labelType == LabelType.barcode) {
-      await provider.printBarcode(
-          data: data, type: _barcodeType, label: title);
+      await provider.printBarcode(data: data, type: _barcodeType, label: title);
     } else {
       // Combined label
       await provider.printLabel(
         title: title,
-        subtitle:
-            _subtitleCtrl.text.trim().isEmpty ? null : _subtitleCtrl.text.trim(),
+        subtitle: _subtitleCtrl.text.trim().isEmpty
+            ? null
+            : _subtitleCtrl.text.trim(),
         barcodeData: data,
         barcodeType: _barcodeType,
         price: price,
@@ -265,8 +268,8 @@ class _PrintLabelScreenState extends State<PrintLabelScreen> {
   }
 
   void _showSnack(String msg) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(msg), backgroundColor: Colors.red));
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: Colors.red));
   }
 
   Widget _sectionTitle(String title) => Padding(

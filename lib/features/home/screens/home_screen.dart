@@ -1,20 +1,20 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import '../../../core/providers/theme_provider.dart';
 import '../../../services/deep_link_service.dart';
-import '../../connection/models/printer_device.dart';
+import '../../../services/print_command_coordinator.dart';
+import '../../../services/print_settings_service.dart';
+import '../../../services/update_service.dart';
 import '../../connection/providers/connection_provider.dart';
 import '../../connection/screens/connection_screen.dart';
-import '../../printer/builders/receipt_builder.dart';
-import '../../printer/providers/printer_provider.dart';
 import '../../printer/screens/print_receipt_screen.dart';
 import '../../printer/screens/print_text_screen.dart';
 import '../../printer/screens/print_image_screen.dart';
 import '../../printer/screens/print_label_screen.dart';
 import '../../printer/screens/print_pdf_screen.dart';
+import '../../printer/screens/print_history_screen.dart';
 import '../../settings/screens/settings_screen.dart';
 import 'deep_link_popup_dialog.dart';
 
@@ -45,9 +45,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _initSharingIntent() {
     // Tangani share intent ketika app sedang berjalan
-    _intentSub = ReceiveSharingIntent.instance
-        .getMediaStream()
-        .listen(_handleSharedMedia, onError: (_) {});
+    _intentSub = ReceiveSharingIntent.instance.getMediaStream().listen(
+        _handleSharedMedia,
+        onError: (e) => debugPrint('[HomeScreen] Share intent error: $e'));
 
     // Tangani share intent ketika app dibuka dari intent (cold start)
     ReceiveSharingIntent.instance.getInitialMedia().then((value) {
@@ -61,28 +61,58 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // Auto-reconnect ke printer terakhir saat app dibuka
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<ConnectionProvider>().tryAutoReconnect();
+      final conn = context.read<ConnectionProvider>();
+      // Saat koneksi pulih, coordinator bisa mengirim antrean deep-link.
+      conn.addListener(
+        () => PrintCommandCoordinator().notifyConnectionChanged(),
+      );
+      conn.tryAutoReconnect();
+    });
+
+    // Cek pembaruan (sekali per interval; no-op bila URL kosong).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) UpdateService.checkIfNeeded(context);
     });
   }
 
   void _handleSharedMedia(List<SharedMediaFile> files) {
     if (!mounted || files.isEmpty) return;
 
-    final file = files.first;
-    final path = file.path.toLowerCase();
+    bool isImage(SharedMediaFile f) {
+      final p = f.path.toLowerCase();
+      return f.type == SharedMediaType.image ||
+          p.endsWith('.jpg') ||
+          p.endsWith('.jpeg') ||
+          p.endsWith('.png') ||
+          p.endsWith('.bmp') ||
+          p.endsWith('.webp');
+    }
 
-    // Buka layar cetak gambar — langsung tanpa cek koneksi printer
-    // (PrintImageScreen akan tampilkan tombol "Hubungkan Printer" jika belum konek)
-    if (file.type == SharedMediaType.image ||
-        path.endsWith('.jpg') ||
-        path.endsWith('.jpeg') ||
-        path.endsWith('.png') ||
-        path.endsWith('.bmp') ||
-        path.endsWith('.webp')) {
+    // PDF → layar cetak PDF (langsung muat file)
+    final pdfs =
+        files.where((f) => f.path.toLowerCase().endsWith('.pdf')).toList();
+    if (pdfs.isNotEmpty) {
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (_) => PrintImageScreen(initialImagePath: file.path),
+          builder: (_) => PrintPdfScreen(initialPath: pdfs.first.path),
+        ),
+      );
+      return;
+    }
+
+    // Gambar: satu file langsung; multi-file jadi batch cetak berurutan.
+    final images = files.where(isImage).toList();
+    if (images.isNotEmpty) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => images.length == 1
+              ? PrintImageScreen(initialImagePath: images.first.path)
+              : PrintImageScreen(
+                  initialImagePaths:
+                      images.map((f) => f.path).toList(growable: false),
+                ),
         ),
       );
     }
@@ -94,6 +124,8 @@ class _HomeScreenState extends State<HomeScreen> {
       onPrintRequest: (String text, String? charset) {
         _handleDeepLinkPrint(text, charset);
       },
+      // Template struk dari pengaturan global (C3).
+      templatesProvider: () => PrintSettingsService.instance.templates,
     );
   }
 
@@ -107,7 +139,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Handle print request dari KasirToko via Deep Link
   Future<void> _handleDeepLinkPrint(String text, String? charset) async {
     debugPrint('[HomeScreen] Received print from KasirToko');
-    
+
     // Tampilkan popup dialog untuk print (mirip RawBT)
     if (mounted) {
       showDialog(
@@ -162,6 +194,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   ? 'Terhubung: ${provider.activePrinter?.name}'
                   : 'Belum terhubung',
             ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.history),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const PrintHistoryScreen()),
+              );
+            },
+            tooltip: 'Riwayat Cetak',
           ),
           IconButton(
             icon: const Icon(Icons.settings),
@@ -264,8 +306,9 @@ class _HomeScreenState extends State<HomeScreen> {
     return Consumer<ConnectionProvider>(
       builder: (_, provider, __) {
         if (provider.isConnected) {
+          final scheme = Theme.of(context).colorScheme;
           return Card(
-            color: Colors.green.shade50,
+            color: scheme.primaryContainer,
             child: ListTile(
               leading: const CircleAvatar(
                 backgroundColor: Colors.green,
@@ -400,13 +443,15 @@ class _HomeScreenState extends State<HomeScreen> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.amber.shade50,
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.amber.shade200),
+                  border: Border.all(
+                      color: Theme.of(context).colorScheme.outlineVariant),
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.info_outline, color: Colors.amber.shade700, size: 18),
+                    Icon(Icons.info_outline,
+                        color: Colors.amber.shade700, size: 18),
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
@@ -444,10 +489,17 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               CircleAvatar(
                 radius: 22,
-                backgroundColor:
-                    enabled ? color.withValues(alpha: 0.15) : Colors.grey.shade100,
+                backgroundColor: enabled
+                    ? color.withValues(alpha: 0.15)
+                    : Theme.of(context).colorScheme.surfaceContainerHighest,
                 child: Icon(icon,
-                    color: enabled ? color : Colors.grey.shade400, size: 22),
+                    color: enabled
+                        ? color
+                        : Theme.of(context)
+                            .colorScheme
+                            .onSurfaceVariant
+                            .withValues(alpha: 0.5),
+                    size: 22),
               ),
               const Spacer(),
               Text(

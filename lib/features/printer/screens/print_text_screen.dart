@@ -33,7 +33,8 @@ class _PrintTextScreenState extends State<PrintTextScreen> {
         children: [
           _buildBody(),
           Consumer<PrinterProvider>(
-            builder: (_, provider, __) => PrintStatusOverlay(provider: provider),
+            builder: (_, provider, __) =>
+                PrintStatusOverlay(provider: provider),
           ),
         ],
       ),

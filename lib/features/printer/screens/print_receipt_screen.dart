@@ -14,7 +14,8 @@ class PrintReceiptScreen extends StatefulWidget {
 }
 
 class _PrintReceiptScreenState extends State<PrintReceiptScreen> {
-  final _storeNameCtrl = TextEditingController(text: AppConstants.defaultStoreName);
+  final _storeNameCtrl =
+      TextEditingController(text: AppConstants.defaultStoreName);
   final _addressCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _cashierCtrl = TextEditingController();
@@ -51,7 +52,8 @@ class _PrintReceiptScreenState extends State<PrintReceiptScreen> {
         children: [
           _buildForm(),
           Consumer<PrinterProvider>(
-            builder: (_, provider, __) => PrintStatusOverlay(provider: provider),
+            builder: (_, provider, __) =>
+                PrintStatusOverlay(provider: provider),
           ),
         ],
       ),
@@ -206,8 +208,7 @@ class _PrintReceiptScreenState extends State<PrintReceiptScreen> {
                       strokeWidth: 2, color: Colors.white),
                 )
               : const Icon(Icons.print),
-          label:
-              Text(provider.isPrinting ? 'Mencetak...' : 'Cetak Struk'),
+          label: Text(provider.isPrinting ? 'Mencetak...' : 'Cetak Struk'),
         );
       },
     );
@@ -254,8 +255,8 @@ class _PrintReceiptScreenState extends State<PrintReceiptScreen> {
   }
 
   void _showError(String msg) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(msg), backgroundColor: Colors.red));
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: Colors.red));
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────

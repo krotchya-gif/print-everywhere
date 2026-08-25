@@ -1,8 +1,9 @@
+import 'dart:isolate';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
+import '../../../core/constants/app_constants.dart';
 
 /// Algoritma dithering yang tersedia untuk konversi gambar ke bitmap B&W
 enum DitheringAlgorithm {
@@ -34,6 +35,93 @@ enum DitheringAlgorithm {
   stucki,
 }
 
+/// Satu titik distribusi error dalam kernel error diffusion.
+class _DiffusionPoint {
+  final int dx; // offset horizontal (baris sama = 0)
+  final int dy; // offset baris berikutnya
+  final int weight;
+
+  const _DiffusionPoint(this.dx, this.dy, this.weight);
+}
+
+/// Kernel error diffusion generik (data, bukan kode) — satu implementasi
+/// loop untuk semua algoritma; bobot & pembagi menentukan perilaku.
+class _DiffusionKernel {
+  final int divisor;
+  final List<_DiffusionPoint> points;
+
+  const _DiffusionKernel(this.divisor, this.points);
+
+  static const floydSteinberg = _DiffusionKernel(16, [
+    _DiffusionPoint(1, 0, 7),
+    _DiffusionPoint(-1, 1, 3),
+    _DiffusionPoint(0, 1, 5),
+    _DiffusionPoint(1, 1, 1),
+  ]);
+
+  static const atkinson = _DiffusionKernel(8, [
+    _DiffusionPoint(1, 0, 1),
+    _DiffusionPoint(2, 0, 1),
+    _DiffusionPoint(-1, 1, 1),
+    _DiffusionPoint(0, 1, 1),
+    _DiffusionPoint(1, 1, 1),
+    _DiffusionPoint(0, 2, 1),
+  ]);
+
+  static const burkes = _DiffusionKernel(32, [
+    _DiffusionPoint(1, 0, 8),
+    _DiffusionPoint(2, 0, 4),
+    _DiffusionPoint(-2, 1, 2),
+    _DiffusionPoint(-1, 1, 4),
+    _DiffusionPoint(0, 1, 8),
+    _DiffusionPoint(1, 1, 4),
+    _DiffusionPoint(2, 1, 2),
+  ]);
+
+  static const sierra = _DiffusionKernel(32, [
+    _DiffusionPoint(1, 0, 5),
+    _DiffusionPoint(2, 0, 3),
+    _DiffusionPoint(-2, 1, 2),
+    _DiffusionPoint(-1, 1, 4),
+    _DiffusionPoint(0, 1, 5),
+    _DiffusionPoint(1, 1, 4),
+    _DiffusionPoint(2, 1, 2),
+    _DiffusionPoint(-1, 2, 2),
+    _DiffusionPoint(0, 2, 3),
+    _DiffusionPoint(1, 2, 2),
+  ]);
+
+  static const jarvisJudiceNinke = _DiffusionKernel(48, [
+    _DiffusionPoint(1, 0, 7),
+    _DiffusionPoint(2, 0, 5),
+    _DiffusionPoint(-2, 1, 3),
+    _DiffusionPoint(-1, 1, 5),
+    _DiffusionPoint(0, 1, 7),
+    _DiffusionPoint(1, 1, 5),
+    _DiffusionPoint(2, 1, 3),
+    _DiffusionPoint(-2, 2, 1),
+    _DiffusionPoint(-1, 2, 3),
+    _DiffusionPoint(0, 2, 5),
+    _DiffusionPoint(1, 2, 3),
+    _DiffusionPoint(2, 2, 1),
+  ]);
+
+  static const stucki = _DiffusionKernel(42, [
+    _DiffusionPoint(1, 0, 8),
+    _DiffusionPoint(2, 0, 4),
+    _DiffusionPoint(-2, 1, 2),
+    _DiffusionPoint(-1, 1, 4),
+    _DiffusionPoint(0, 1, 8),
+    _DiffusionPoint(1, 1, 4),
+    _DiffusionPoint(2, 1, 2),
+    _DiffusionPoint(-2, 2, 1),
+    _DiffusionPoint(-1, 2, 2),
+    _DiffusionPoint(0, 2, 4),
+    _DiffusionPoint(1, 2, 2),
+    _DiffusionPoint(2, 2, 1),
+  ]);
+}
+
 /// Utilitas pemrosesan gambar sebelum dikirim ke thermal printer.
 ///
 /// Pipeline:
@@ -55,11 +143,8 @@ class ImageProcessor {
     required int printWidthPx,
     DitheringAlgorithm algorithm = DitheringAlgorithm.floydSteinberg,
   }) async {
-    final pngBytes = Uint8List.fromList(img.encodePng(source));
-    return compute(
-      _previewWorker,
-      [pngBytes, printWidthPx, algorithm.index],
-    );
+    final out = await _processInIsolate(source, printWidthPx, algorithm);
+    return out.pngBytes!;
   }
 
   /// Proses gambar untuk dicetak (kembalikan img.Image B&W, jalan di background isolate).
@@ -68,29 +153,102 @@ class ImageProcessor {
     required int printWidthPx,
     DitheringAlgorithm algorithm = DitheringAlgorithm.floydSteinberg,
   }) async {
-    final pngBytes = Uint8List.fromList(img.encodePng(source));
-    final resultBytes = await compute(
-      _previewWorker,
-      [pngBytes, printWidthPx, algorithm.index],
+    final out = await _processInIsolate(source, printWidthPx, algorithm);
+    return img.Image.fromBytes(
+      width: out.width,
+      height: out.height,
+      bytes: out.gray!.buffer,
+      numChannels: 1,
     );
-    return img.decodePng(resultBytes)!;
   }
 
-  // ── Isolate Worker ───────────────────────────────────────────────────────────
+  // ── Isolate Bridge ───────────────────────────────────────────────────────────
 
-  static Uint8List _previewWorker(List<dynamic> args) {
-    final pngBytes = args[0] as Uint8List;
-    final printWidthPx = args[1] as int;
-    final algorithm = DitheringAlgorithm.values[args[2] as int];
+  static Future<_ProcessOutput> _processInIsolate(
+    img.Image source,
+    int printWidthPx,
+    DitheringAlgorithm algorithm,
+  ) {
+    // Kirim raw RGBA ke worker via TransferableTypedData — menghindari
+    // encode/decode PNG bolak-balik DAN salinan besar saat message passing.
+    final rgba = source.getBytes(order: img.ChannelOrder.rgba);
+    final transferable = TransferableTypedData.fromList([rgba]);
 
-    final source = img.decodePng(pngBytes)!;
+    return compute(
+      _worker,
+      [
+        transferable,
+        source.width,
+        source.height,
+        printWidthPx,
+        algorithm.index,
+      ],
+    ).then((dynamic out) {
+      // Wire: [outW:u32][outH:u32][pngLen:u32][gray:u8*w*h][png…]
+      final data = (out as TransferableTypedData).materialize().asUint8List();
+      final bd = ByteData.sublistView(data);
+      final w = bd.getUint32(0);
+      final h = bd.getUint32(4);
+      final pngLen = bd.getUint32(8);
+      final gray = Uint8List.sublistView(data, 12, 12 + w * h);
+      final png = Uint8List.sublistView(data, 12 + w * h, 12 + w * h + pngLen);
+      return _ProcessOutput(
+        width: w,
+        height: h,
+        gray: Uint8List.fromList(gray),
+        pngBytes: Uint8List.fromList(png),
+      );
+    });
+  }
+
+  /// Worker isolate: input RGBA mentah → proses → output grayscale + PNG.
+  ///
+  /// Format wire (big-endian):
+  ///   IN : [TransferableTypedData(rgba), srcW, srcH, printWidthPx, algoIdx]
+  ///   OUT: TransferableTypedData([outW:u32][outH:u32][pngLen:u32][gray][png…])
+  static TransferableTypedData _worker(List<dynamic> args) {
+    final rgba = (args[0] as TransferableTypedData).materialize().asUint8List();
+    final srcW = args[1] as int;
+    final srcH = args[2] as int;
+    final printWidthPx = args[3] as int;
+    final algorithm = DitheringAlgorithm.values[args[4] as int];
+
+    final source = img.Image.fromBytes(
+      width: srcW,
+      height: srcH,
+      bytes: rgba.buffer,
+      order: img.ChannelOrder.rgba,
+    );
+
     final result = _processSync(source, printWidthPx, algorithm);
-    return Uint8List.fromList(img.encodePng(result));
+
+    final outW = result.width;
+    final outH = result.height;
+
+    // Konversi eksplisit ke 1 channel agar byte layout pasti grayscale.
+    final gray = result.convert(numChannels: 1).getBytes();
+    if (gray.length != outW * outH) {
+      throw StateError('Unexpected grayscale size: ${gray.length}');
+    }
+
+    final png = img.encodePng(result);
+
+    final header = ByteData(12)
+      ..setUint32(0, outW)
+      ..setUint32(4, outH)
+      ..setUint32(8, png.length);
+
+    return TransferableTypedData.fromList([
+      header.buffer.asUint8List(),
+      gray,
+      Uint8List.fromList(png),
+    ]);
   }
 
   // ── Core Pipeline ─────────────────────────────────────────────────────────
 
-  static img.Image _processSync(img.Image source, int printWidthPx, DitheringAlgorithm algorithm) {
+  static img.Image _processSync(
+      img.Image source, int printWidthPx, DitheringAlgorithm algorithm) {
     img.Image current = source;
 
     // 1. Auto-crop whitespace (hapus bagian kosong di tepi)
@@ -138,9 +296,9 @@ class ImageProcessor {
     // 5. Dithering sesuai algoritma yang dipilih
     switch (algorithm) {
       case DitheringAlgorithm.floydSteinberg:
-        current = _floydSteinbergDither(current);
+        current = _errorDiffuse(current, _DiffusionKernel.floydSteinberg);
       case DitheringAlgorithm.atkinson:
-        current = _atkinsonDither(current);
+        current = _errorDiffuse(current, _DiffusionKernel.atkinson);
       case DitheringAlgorithm.blackAndWhite:
         current = _blackAndWhite(current);
       case DitheringAlgorithm.bayerMatrix:
@@ -148,13 +306,13 @@ class ImageProcessor {
       case DitheringAlgorithm.sketch:
         current = _sketchDither(current);
       case DitheringAlgorithm.burkes:
-        current = _burkesDither(current);
+        current = _errorDiffuse(current, _DiffusionKernel.burkes);
       case DitheringAlgorithm.sierra:
-        current = _sierraDither(current);
+        current = _errorDiffuse(current, _DiffusionKernel.sierra);
       case DitheringAlgorithm.jarvisJudiceNinke:
-        current = _jarvisJudiceNinkeDither(current);
+        current = _errorDiffuse(current, _DiffusionKernel.jarvisJudiceNinke);
       case DitheringAlgorithm.stucki:
-        current = _stuckiDither(current);
+        current = _errorDiffuse(current, _DiffusionKernel.stucki);
     }
 
     return current;
@@ -201,15 +359,15 @@ class ImageProcessor {
   }
 
   // ── Dithering Algorithms ──────────────────────────────────────────────────
-
-  /// Floyd-Steinberg dithering — terbaik untuk foto & screenshot.
-  /// Mendistribusikan error ke 4 tetangga: kanan(7/16), bawah-kiri(3/16),
-  /// bawah(5/16), bawah-kanan(1/16).
-  static img.Image _floydSteinbergDither(img.Image gray) {
+  /// Error diffusion generik — dipakai semua algoritma berbasis kernel.
+  ///
+  /// Perilaku identik dengan implementasi per-algoritma lama: bobot &
+  /// pembagi dari [_DiffusionKernel] menentukan distribusi error.
+  static img.Image _errorDiffuse(img.Image gray, _DiffusionKernel kernel) {
     final w = gray.width;
     final h = gray.height;
 
-    // Buffer float untuk akumulasi error (lebih efisien dari List<List<double>>)
+    // Buffer float untuk akumulasi error (efisien & presisi).
     final buf = Float64List(w * h);
     for (int y = 0; y < h; y++) {
       for (int x = 0; x < w; x++) {
@@ -218,6 +376,9 @@ class ImageProcessor {
     }
 
     final out = img.Image(width: w, height: h);
+    final pts = kernel.points;
+    final div = kernel.divisor;
+
     for (int y = 0; y < h; y++) {
       for (int x = 0; x < w; x++) {
         final old = buf[y * w + x].clamp(0.0, 255.0);
@@ -226,48 +387,13 @@ class ImageProcessor {
         final v = newVal.toInt();
         out.setPixelRgba(x, y, v, v, v, 255);
 
-        if (x + 1 < w) buf[y * w + x + 1] += error * 7 / 16;
-        if (y + 1 < h) {
-          if (x - 1 >= 0) buf[(y + 1) * w + x - 1] += error * 3 / 16;
-          buf[(y + 1) * w + x] += error * 5 / 16;
-          if (x + 1 < w) buf[(y + 1) * w + x + 1] += error / 16;
+        for (final pt in pts) {
+          final nx = x + pt.dx;
+          final ny = y + pt.dy;
+          if (nx >= 0 && nx < w && ny < h) {
+            buf[ny * w + nx] += error * pt.weight / div;
+          }
         }
-      }
-    }
-    return out;
-  }
-
-  /// Atkinson dithering — terbaik untuk logo & ikon.
-  /// Mendistribusikan hanya 3/4 error ke 6 tetangga (1/8 tiap tetangga).
-  /// Menghasilkan garis lebih tajam / bersih.
-  static img.Image _atkinsonDither(img.Image gray) {
-    final w = gray.width;
-    final h = gray.height;
-
-    final buf = Float64List(w * h);
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        buf[y * w + x] = gray.getPixel(x, y).r.toDouble();
-      }
-    }
-
-    final out = img.Image(width: w, height: h);
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        final old = buf[y * w + x].clamp(0.0, 255.0);
-        final newVal = old < 128.0 ? 0.0 : 255.0;
-        final e = (old - newVal) / 8.0;
-        final v = newVal.toInt();
-        out.setPixelRgba(x, y, v, v, v, 255);
-
-        if (x + 1 < w) buf[y * w + x + 1] += e;
-        if (x + 2 < w) buf[y * w + x + 2] += e;
-        if (y + 1 < h) {
-          if (x - 1 >= 0) buf[(y + 1) * w + x - 1] += e;
-          buf[(y + 1) * w + x] += e;
-          if (x + 1 < w) buf[(y + 1) * w + x + 1] += e;
-        }
-        if (y + 2 < h) buf[(y + 2) * w + x] += e;
       }
     }
     return out;
@@ -350,7 +476,7 @@ class ImageProcessor {
 
         final magnitude = math.sqrt(gx * gx + gy * gy).clamp(0, 255);
         // Invert untuk efek sketch (tepi putih, background hitam)
-        final v = magnitude > 50 ? 0 : 255;
+        final v = magnitude > AppConstants.sketchThreshold ? 0 : 255;
         out.setPixelRgba(x, y, v, v, v, 255);
       }
     }
@@ -366,177 +492,7 @@ class ImageProcessor {
     return out;
   }
 
-  /// Burkes dithering - Error diffusion dengan 8 neighbor
-  /// Matrix: [0, 0, 0, 8/32, 4/32]
-  ///         [2/32, 4/32, 8/32, 4/32, 2/32]
-  static img.Image _burkesDither(img.Image gray) {
-    final w = gray.width;
-    final h = gray.height;
-    final buf = Float64List(w * h);
-
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        buf[y * w + x] = gray.getPixel(x, y).r.toDouble();
-      }
-    }
-
-    final out = img.Image(width: w, height: h);
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        final old = buf[y * w + x].clamp(0.0, 255.0);
-        final newVal = old < 128.0 ? 0.0 : 255.0;
-        final error = (old - newVal) / 32.0;
-        final v = newVal.toInt();
-        out.setPixelRgba(x, y, v, v, v, 255);
-
-        // Distribute error
-        if (x + 1 < w) buf[y * w + x + 1] += error * 8;
-        if (x + 2 < w) buf[y * w + x + 2] += error * 4;
-        if (y + 1 < h) {
-          if (x - 2 >= 0) buf[(y + 1) * w + x - 2] += error * 2;
-          if (x - 1 >= 0) buf[(y + 1) * w + x - 1] += error * 4;
-          buf[(y + 1) * w + x] += error * 8;
-          if (x + 1 < w) buf[(y + 1) * w + x + 1] += error * 4;
-          if (x + 2 < w) buf[(y + 1) * w + x + 2] += error * 2;
-        }
-      }
-    }
-    return out;
-  }
-
-  /// Sierra dithering - Error diffusion dengan 10 neighbor
-  /// Matrix: [0, 0, 0, 5/32, 3/32]
-  ///         [2/32, 4/32, 5/32, 4/32, 2/32]
-  ///         [0, 2/32, 3/32, 2/32, 0]
-  static img.Image _sierraDither(img.Image gray) {
-    final w = gray.width;
-    final h = gray.height;
-    final buf = Float64List(w * h);
-
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        buf[y * w + x] = gray.getPixel(x, y).r.toDouble();
-      }
-    }
-
-    final out = img.Image(width: w, height: h);
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        final old = buf[y * w + x].clamp(0.0, 255.0);
-        final newVal = old < 128.0 ? 0.0 : 255.0;
-        final error = (old - newVal) / 32.0;
-        final v = newVal.toInt();
-        out.setPixelRgba(x, y, v, v, v, 255);
-
-        // Distribute error
-        if (x + 1 < w) buf[y * w + x + 1] += error * 5;
-        if (x + 2 < w) buf[y * w + x + 2] += error * 3;
-        if (y + 1 < h) {
-          if (x - 2 >= 0) buf[(y + 1) * w + x - 2] += error * 2;
-          if (x - 1 >= 0) buf[(y + 1) * w + x - 1] += error * 4;
-          buf[(y + 1) * w + x] += error * 5;
-          if (x + 1 < w) buf[(y + 1) * w + x + 1] += error * 4;
-          if (x + 2 < w) buf[(y + 1) * w + x + 2] += error * 2;
-        }
-        if (y + 2 < h) {
-          if (x - 1 >= 0) buf[(y + 2) * w + x - 1] += error * 2;
-          buf[(y + 2) * w + x] += error * 3;
-          if (x + 1 < w) buf[(y + 2) * w + x + 1] += error * 2;
-        }
-      }
-    }
-    return out;
-  }
-
   // ── New Algorithms: Jarvis-Judice-Ninke & Stucki ─────────────────────────────
-
-  /// Jarvis-Judice-Ninke dithering - Terbaik untuk teks struk.
-  /// Error diffusion matrix 3 baris, divisor 48.
-  /// Lebih tajam dari Floyd-Steinberg untuk teks.
-  static img.Image _jarvisJudiceNinkeDither(img.Image gray) {
-    final w = gray.width;
-    final h = gray.height;
-    // Buffer dengan padding untuk error propagation
-    final errors = List.generate(h + 2, (_) => List<double>.filled(w + 4, 0.0));
-    final out = img.Image(width: w, height: h);
-
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        final pixel = gray.getPixel(x, y);
-        final oldGray = img.getLuminance(pixel) + errors[y][x + 2];
-        final newGray = oldGray < 128 ? 0.0 : 255.0;
-        final error = oldGray - newGray;
-
-        out.setPixelRgb(x, y, newGray.toInt(), newGray.toInt(), newGray.toInt());
-
-        // Row 0 (same row) - kanan
-        if (x + 1 < w) errors[y][x + 3] += error * 7 / 48;
-        if (x + 2 < w) errors[y][x + 4] += error * 5 / 48;
-
-        // Row +1
-        if (y + 1 < h) {
-          if (x - 2 >= 0) errors[y + 1][x + 0] += error * 3 / 48;
-          if (x - 1 >= 0) errors[y + 1][x + 1] += error * 5 / 48;
-          errors[y + 1][x + 2] += error * 7 / 48;
-          if (x + 1 < w) errors[y + 1][x + 3] += error * 5 / 48;
-          if (x + 2 < w) errors[y + 1][x + 4] += error * 3 / 48;
-        }
-
-        // Row +2
-        if (y + 2 < h) {
-          if (x - 2 >= 0) errors[y + 2][x + 0] += error * 1 / 48;
-          if (x - 1 >= 0) errors[y + 2][x + 1] += error * 3 / 48;
-          errors[y + 2][x + 2] += error * 5 / 48;
-          if (x + 1 < w) errors[y + 2][x + 3] += error * 3 / 48;
-          if (x + 2 < w) errors[y + 2][x + 4] += error * 1 / 48;
-        }
-      }
-    }
-    return out;
-  }
-
-  /// Stucki dithering - Alternatif JJN, grain lebih halus untuk logo.
-  /// Error diffusion matrix 3 baris, divisor 42.
-  static img.Image _stuckiDither(img.Image gray) {
-    final w = gray.width;
-    final h = gray.height;
-    final errors = List.generate(h + 2, (_) => List<double>.filled(w + 4, 0.0));
-    final out = img.Image(width: w, height: h);
-
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        final pixel = gray.getPixel(x, y);
-        final oldGray = img.getLuminance(pixel) + errors[y][x + 2];
-        final newGray = oldGray < 128 ? 0.0 : 255.0;
-        final error = oldGray - newGray;
-
-        out.setPixelRgb(x, y, newGray.toInt(), newGray.toInt(), newGray.toInt());
-
-        // Row 0 (same row) - kanan
-        if (x + 1 < w) errors[y][x + 3] += error * 8 / 42;
-        if (x + 2 < w) errors[y][x + 4] += error * 4 / 42;
-
-        // Row +1
-        if (y + 1 < h) {
-          if (x - 2 >= 0) errors[y + 1][x + 0] += error * 2 / 42;
-          if (x - 1 >= 0) errors[y + 1][x + 1] += error * 4 / 42;
-          errors[y + 1][x + 2] += error * 8 / 42;
-          if (x + 1 < w) errors[y + 1][x + 3] += error * 4 / 42;
-          if (x + 2 < w) errors[y + 1][x + 4] += error * 2 / 42;
-        }
-
-        // Row +2
-        if (y + 2 < h) {
-          if (x - 2 >= 0) errors[y + 2][x + 0] += error * 1 / 42;
-          if (x - 1 >= 0) errors[y + 2][x + 1] += error * 2 / 42;
-          errors[y + 2][x + 2] += error * 4 / 42;
-          if (x + 1 < w) errors[y + 2][x + 3] += error * 2 / 42;
-          if (x + 2 < w) errors[y + 2][x + 4] += error * 1 / 42;
-        }
-      }
-    }
-    return out;
-  }
 
   // ─── Auto Crop & Resize Utilities ───────────────────────────────────────────
 
@@ -579,7 +535,7 @@ class ImageProcessor {
     }
 
     // Add small padding
-    final padding = 10;
+    const padding = 10;
     top = (top - padding).clamp(0, h - 1);
     bottom = (bottom + padding).clamp(0, h - 1);
 
@@ -593,16 +549,16 @@ class ImageProcessor {
   static bool _isPixelWhite(img.Pixel pixel) {
     // Consider pixel as white if luminance > 240
     final luminance = img.getLuminance(pixel);
-    return luminance > 240;
+    return luminance > AppConstants.whiteLuminanceThreshold;
   }
 
   /// Resize gambar ke lebar tertentu, height menyesuaikan
   static img.Image resizeToWidth(img.Image image, int targetWidth) {
     if (image.width == targetWidth) return image;
-    
+
     final scale = targetWidth / image.width;
     final targetHeight = (image.height * scale).toInt();
-    
+
     return img.copyResize(
       image,
       width: targetWidth,
@@ -610,4 +566,19 @@ class ImageProcessor {
       interpolation: img.Interpolation.cubic,
     );
   }
+}
+
+/// Hasil proses worker isolate: dimensi + grayscale mentah + PNG preview.
+class _ProcessOutput {
+  final int width;
+  final int height;
+  final Uint8List? gray; // 1 byte/piksel
+  final Uint8List? pngBytes;
+
+  const _ProcessOutput({
+    required this.width,
+    required this.height,
+    this.gray,
+    this.pngBytes,
+  });
 }

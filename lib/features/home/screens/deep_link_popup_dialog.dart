@@ -1,13 +1,16 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../../connection/models/printer_device.dart';
 import '../../connection/providers/connection_provider.dart';
-import '../../printer/builders/receipt_builder.dart';
 import '../../printer/providers/printer_provider.dart';
 
 /// Dialog popup style untuk handle print dari Deep Link (KasirToko)
-/// Mirip seperti RawBT - small dialog dengan pilihan printer
+/// Mirip seperti RawBT - small dialog dengan pilihan printer,
+/// preview struk, dan progress pengiriman per-chunk yang nyata.
+///
+/// ESC/POS building ada di [PrinterProvider.printRawText] (service layer) —
+/// widget ini hanya UI.
 class DeepLinkPopupDialog extends StatefulWidget {
   final String strukText;
   final String? charset;
@@ -27,6 +30,7 @@ class _DeepLinkPopupDialogState extends State<DeepLinkPopupDialog> {
   String _statusMessage = 'Struk diterima';
   int _sentBytes = 0;
   int _totalBytes = 0;
+  bool _showPreview = false;
 
   @override
   void initState() {
@@ -37,33 +41,41 @@ class _DeepLinkPopupDialogState extends State<DeepLinkPopupDialog> {
   Future<void> _doPrint(PrinterDevice printer) async {
     setState(() {
       _isPrinting = true;
+      _showPreview = false;
       _statusMessage = 'Mengirim ke printer...';
       _sentBytes = 0;
     });
 
     try {
       final printerProvider = context.read<PrinterProvider>();
-      final bytes = ReceiptBuilder.buildRawText(
-        widget.strukText,
-        paperWidth: printer.paperWidth,
+
+      final ok = await printerProvider.printRawText(
+        text: widget.strukText,
+        charset: widget.charset ?? 'utf-8',
+        onProgress: (sent, total) {
+          if (!mounted) return;
+          setState(() {
+            _sentBytes = sent;
+            _totalBytes = total;
+            _statusMessage =
+                'Mengirim $sent/$total byte (${(sent * 100 ~/ (total == 0 ? 1 : total))}%)';
+          });
+        },
       );
-
-      // Update progress
-      setState(() {
-        _sentBytes = bytes.length;
-        _statusMessage = 'Mengirim ${_sentBytes} bytes...';
-      });
-
-      await printerProvider.printRaw(Uint8List.fromList(bytes));
 
       if (mounted) {
         setState(() {
-          _statusMessage = '✅ Berhasil dicetak';
+          _statusMessage = ok
+              ? '✅ Berhasil dicetak'
+              : '❌ Gagal: ${printerProvider.errorMessage}';
+          _isPrinting = ok;
         });
-        
-        // Tutup dialog setelah 1 detik
-        await Future.delayed(const Duration(seconds: 1));
-        if (mounted) Navigator.of(context).pop();
+
+        if (ok) {
+          // Tutup dialog setelah 1 detik
+          await Future.delayed(const Duration(seconds: 1));
+          if (mounted) Navigator.of(context).pop();
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -120,15 +132,16 @@ class _DeepLinkPopupDialogState extends State<DeepLinkPopupDialog> {
             Text(
               'Print Everywhere',
               style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
+                    fontWeight: FontWeight.bold,
+                  ),
             ),
             const SizedBox(height: 20),
 
             // Printer Selection Dropdown
             if (savedPrinters.isEmpty)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                 decoration: BoxDecoration(
                   color: Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(10),
@@ -158,6 +171,30 @@ class _DeepLinkPopupDialogState extends State<DeepLinkPopupDialog> {
 
             const SizedBox(height: 16),
 
+            // Preview struk (toggle)
+            if (_showPreview) ...[
+              Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 220),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: SingleChildScrollView(
+                  child: Text(
+                    widget.strukText,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+
             // Status
             Container(
               width: double.infinity,
@@ -170,15 +207,16 @@ class _DeepLinkPopupDialogState extends State<DeepLinkPopupDialog> {
                 children: [
                   Text(
                     _statusMessage,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 14,
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
-                  if (_isPrinting) ...[
+                  if (_isPrinting && _totalBytes > 0) ...[
                     const SizedBox(height: 8),
                     LinearProgressIndicator(
-                      value: _totalBytes > 0 ? _sentBytes / _totalBytes : null,
+                      value: _sentBytes / _totalBytes,
                       backgroundColor: Theme.of(context).colorScheme.surface,
                     ),
                     const SizedBox(height: 4),
@@ -201,8 +239,22 @@ class _DeepLinkPopupDialogState extends State<DeepLinkPopupDialog> {
               children: [
                 Expanded(
                   child: TextButton(
-                    onPressed: _isPrinting ? null : () => Navigator.of(context).pop(),
+                    onPressed:
+                        _isPrinting ? null : () => Navigator.of(context).pop(),
                     child: const Text('CANCEL'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _isPrinting
+                        ? null
+                        : () => setState(() => _showPreview = !_showPreview),
+                    icon: Icon(
+                      _showPreview ? Icons.visibility_off : Icons.visibility,
+                      size: 16,
+                    ),
+                    label: const Text('PREVIEW'),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -231,14 +283,15 @@ class _DeepLinkPopupDialogState extends State<DeepLinkPopupDialog> {
     );
   }
 
-  Widget _buildPrinterDropdown(List<PrinterDevice> printers, PrinterDevice? active) {
+  Widget _buildPrinterDropdown(
+      List<PrinterDevice> printers, PrinterDevice? active) {
     PrinterDevice? selectedPrinter = active;
     if (selectedPrinter == null && printers.isNotEmpty) {
       selectedPrinter = printers.first;
     }
 
     return DropdownButtonFormField<PrinterDevice>(
-      value: selectedPrinter,
+      initialValue: selectedPrinter,
       isExpanded: true,
       decoration: InputDecoration(
         filled: true,

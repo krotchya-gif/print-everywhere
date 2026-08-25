@@ -1,5 +1,11 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:esc_pos_utils_plus/esc_pos_utils_plus.dart';
 import 'package:image/image.dart' as img;
+import 'package:flutter/foundation.dart';
+import '../../../core/constants/app_constants.dart';
+import '../../../services/print_settings_service.dart';
 import '../../connection/models/printer_device.dart';
 import '../utils/image_processor.dart';
 
@@ -84,13 +90,19 @@ class ReceiptBuilder {
 
     bytes += _generator.row([
       PosColumn(text: 'Tanggal', width: 6),
-      PosColumn(text: dateStr, width: 6, styles: const PosStyles(align: PosAlign.right)),
+      PosColumn(
+          text: dateStr,
+          width: 6,
+          styles: const PosStyles(align: PosAlign.right)),
     ]);
 
     if (cashierName != null && cashierName.isNotEmpty) {
       bytes += _generator.row([
         PosColumn(text: 'Kasir', width: 6),
-        PosColumn(text: cashierName, width: 6, styles: const PosStyles(align: PosAlign.right)),
+        PosColumn(
+            text: cashierName,
+            width: 6,
+            styles: const PosStyles(align: PosAlign.right)),
       ]);
     }
 
@@ -121,7 +133,8 @@ class ReceiptBuilder {
     bytes += _generator.hr();
 
     // Subtotal
-    final subtotalAmount = items.fold<double>(0, (sum, item) => sum + item.subtotal);
+    final subtotalAmount =
+        items.fold<double>(0, (sum, item) => sum + item.subtotal);
 
     if (discount > 0 || tax > 0) {
       bytes += _generator.row([
@@ -163,7 +176,8 @@ class ReceiptBuilder {
       PosColumn(
         text: 'TOTAL',
         width: 6,
-        styles: const PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size1),
+        styles: const PosStyles(
+            bold: true, height: PosTextSize.size2, width: PosTextSize.size1),
       ),
       PosColumn(
         text: _formatCurrency(total),
@@ -232,7 +246,9 @@ class ReceiptBuilder {
   }) async {
     List<int> bytes = [];
 
-    final printWidthPx = paperWidth == PrinterWidth.mm58 ? 384 : 576;
+    final printWidthPx = paperWidth == PrinterWidth.mm58
+        ? AppConstants.paperWidth58Px
+        : AppConstants.paperWidth80Px;
 
     // Proses lengkap: resize → grayscale → kontras → sharpen → dithering
     // ImageProcessor memastikan lebar divisible by 8 (wajib esc_pos_utils_plus)
@@ -358,7 +374,8 @@ class ReceiptBuilder {
     }
 
     if (qrData != null && qrData.isNotEmpty) {
-      bytes += _generator.qrcode(qrData, size: QRSize.size4, align: PosAlign.center);
+      bytes +=
+          _generator.qrcode(qrData, size: QRSize.size4, align: PosAlign.center);
     }
 
     bytes += _generator.feed(2);
@@ -389,31 +406,209 @@ class ReceiptBuilder {
 
   // ─── Static Helpers untuk Deep Link (KasirToko Integration) ─────────────────
 
-  /// Build raw text dari KasirToko untuk print langsung ke thermal printer
-  /// Format teks dari KasirToko sudah dalam format ESC/POS compatible (plain text)
+  /// Charset ESC/POS yang didukung oleh [buildRawText].
+  static const supportedCharsets = {'utf-8', 'cp437', 'cp850', 'gbk'};
+
+  /// Build raw text dari KasirToko untuk print langsung ke thermal printer.
+  ///
+  /// Encoding ditentukan lewat parameter [charset]:
+  /// - `utf-8` (default): UTF-8 asli, didukung kebanyakan printer ESC/POS modern.
+  /// - `cp437` / `cp850`: single-byte code page via `ESC t n` + tabel mapping.
+  /// - `gbk`: mode double-byte Cina via `FS &`; hanya ASCII yang ter-mapping
+  ///   penuh — karakter lain diganti `?` (butuh tabel GBK lengkap untuk penuh).
+  ///
+  /// Karakter yang tidak ada di charset terpilih diganti `?` (bukan byte acak).
   static List<int> buildRawText(
     String text, {
     required PrinterWidth paperWidth,
+    String charset = 'utf-8',
   }) {
-    List<int> bytes = [];
-    
-    // Note: CapabilityProfile.load() adalah async, tapi kita butuh sync method
-    // Untuk kasus ini, kita akan kirim text sebagai UTF-8 bytes dengan commands ESC/POS basic
-    
+    final resolved = _resolveCharset(charset);
+
+    // Mode hemat kertas: baris kosong beruntun dipangkas satu.
+    final effectiveText = PrintSettingsService.instance.paperSaveMode
+        ? text.replaceAll(RegExp(r'\n{2,}'), '\n')
+        : text;
+
+    final bytes = <int>[];
+
     // Initialize printer
     bytes.addAll([0x1B, 0x40]); // ESC @ - Reset printer
-    
-    // Set UTF-8 encoding
-    bytes.addAll([0x1C, 0x26]); // FS & - Enable UTF-8 (Chinese mode)
-    bytes.addAll([0x1B, 0x74, 0x00]); // ESC t 0 - Code page (default)
-    
-    // Convert text to bytes (UTF-8)
-    bytes.addAll(text.codeUnits);
-    
-    // Feed dan cut
-    bytes.addAll([0x0A, 0x0A, 0x0A]); // Line feeds
+
+    switch (resolved) {
+      case 'gbk':
+        // FS & = aktifkan mode GBK double-byte (bukan UTF-8!).
+        bytes.addAll([0x1C, 0x26]);
+        bytes.addAll(_encodeGbk(effectiveText));
+        break;
+      case 'cp437':
+        bytes.addAll([0x1B, 0x74, 0x00]); // ESC t 0 - Code page CP437
+        bytes.addAll(_encodeSingleByte(effectiveText, _cp437ReverseMap()));
+        break;
+      case 'cp850':
+        bytes.addAll([0x1B, 0x74, 0x02]); // ESC t 2 - Code page CP850
+        bytes.addAll(_encodeSingleByte(effectiveText, _cp850ReverseMap()));
+        break;
+      case 'utf-8':
+      default:
+        bytes.addAll(utf8.encode(effectiveText));
+        break;
+    }
+
+    // Feed dan cut (hemat kertas → feed minimal)
+    final feeds =
+        List.filled(PrintSettingsService.instance.paperSaveMode ? 1 : 3, 0x0A);
+    bytes.addAll(feeds); // Line feeds
     bytes.addAll([0x1D, 0x56, 0x00]); // GS V 0 - Cut paper
-    
+
     return bytes;
   }
+
+  /// Bangun bitmap raster logo ESC/POS (`GS v 0`) dari gambar sumber.
+  ///
+  /// Gambar di-resize ke [printWidthPx], grayscale + threshold hitam-putih,
+  /// lalu dikemas sebagai raster 1-bit per piksel (MSB-first per byte).
+  /// Didukung hampir semua printer thermal modern; lebih portabel dibanding
+  /// NV bitmap flash storage.
+  static Uint8List buildRasterLogo(
+    img.Image source,
+    int printWidthPx,
+  ) {
+    var image = ImageProcessor.resizeToWidth(source, printWidthPx);
+    image = img.grayscale(image);
+
+    final w = image.width;
+    final h = image.height;
+    final rowBytes = (w + 7) ~/ 8;
+    final out = BytesBuilder();
+
+    // Header: GS v 0 m xL xH yL yH data
+    out.addByte(0x1D);
+    out.addByte(0x76);
+    out.addByte(0x30);
+    out.addByte(0);
+    out.addByte(rowBytes & 0xFF); // xL
+    out.addByte((rowBytes >> 8) & 0xFF); // xH
+    out.addByte(h & 0xFF); // yL
+    out.addByte((h >> 8) & 0xFF); // yH
+
+    for (int y = 0; y < h; y++) {
+      final row = Uint8List(rowBytes);
+      for (int x = 0; x < w; x++) {
+        if (image.getPixel(x, y).r < 128) {
+          row[x >> 3] |= 0x80 >> (x & 7);
+        }
+      }
+      out.add(row);
+    }
+    return out.toBytes();
+  }
+
+  /// Validasi nilai charset; tidak dikenal → fallback `utf-8` + log warning.
+  static String _resolveCharset(String charset) {
+    final normalized = charset.trim().toLowerCase();
+    if (supportedCharsets.contains(normalized)) return normalized;
+    debugPrint(
+      '[ReceiptBuilder] Charset "$charset" tidak dikenal, fallback ke utf-8',
+    );
+    return 'utf-8';
+  }
+
+  /// Encode teks ke single-byte code page ([reverseMap]: codepoint → byte).
+  /// ASCII (< 0x80) lolos langsung; sisanya lookup tabel, tak ada → `?`.
+  static List<int> _encodeSingleByte(
+    String text,
+    Map<int, int> reverseMap,
+  ) {
+    final out = BytesBuilder(copy: false);
+    for (final codeUnit in text.codeUnits) {
+      if (codeUnit < 0x80) {
+        out.addByte(codeUnit);
+      } else {
+        out.addByte(reverseMap[codeUnit] ?? 0x3F); // '?' bila tak ter-mapping
+      }
+    }
+    return out.takeBytes();
+  }
+
+  /// Encode teks untuk mode GBK (`FS &` sudah dikirim sebelumnya).
+  ///
+  /// Catatan: encoder GBK penuh butuh ~24k entri tabel Unicode→GBK.
+  /// ASCII lolos langsung (valid di GBK); karakter lain diganti `?`.
+  /// Untuk konten CJK non-ASCII gunakan printer dengan dukungan UTF-8.
+  static List<int> _encodeGbk(String text) {
+    final out = BytesBuilder(copy: false);
+    for (final codeUnit in text.codeUnits) {
+      if (codeUnit >= 0x20 && codeUnit < 0x7F) {
+        out.addByte(codeUnit);
+      } else if (codeUnit == 0x0A) {
+        out.addByte(0x0A);
+      } else {
+        out.addByte(0x3F); // '?'
+      }
+    }
+    return out.takeBytes();
+  }
+
+  // ─── Tabel konversi code page (byte 0x80–0xFF → Unicode) ────────────────────
+
+  static Map<int, int>? _cp437Map;
+
+  /// Reverse map CP437: Unicode codepoint → byte 0x80–0xFF.
+  static Map<int, int> _cp437ReverseMap() =>
+      _cp437Map ??= _buildReverseMap(_cp437HighHalf);
+
+  static Map<int, int>? _cp850Map;
+
+  /// Reverse map CP850: Unicode codepoint → byte 0x80–0xFF.
+  static Map<int, int> _cp850ReverseMap() =>
+      _cp850Map ??= _buildReverseMap(_cp850HighHalf);
+
+  static Map<int, int> _buildReverseMap(List<int> highHalf) {
+    final map = <int, int>{};
+    for (var i = 0; i < highHalf.length; i++) {
+      map.putIfAbsent(highHalf[i], () => 0x80 + i);
+    }
+    return map;
+  }
+
+  /// CP437 byte 0x80–0xFF → Unicode (IBM PC US).
+  static const List<int> _cp437HighHalf = [
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, //
+    0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5, //
+    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9, //
+    0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192, //
+    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA, //
+    0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB, //
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, //
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510, //
+    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F, //
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567, //
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B, //
+    0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580, //
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4, //
+    0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229, //
+    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248, //
+    0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0, //
+  ];
+
+  /// CP850 byte 0x80–0xFF → Unicode (Latin-1 + Latin-5, Eropa Barat).
+  static const List<int> _cp850HighHalf = [
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, //
+    0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5, //
+    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9, //
+    0x00FF, 0x00D6, 0x00DC, 0x00F8, 0x00A3, 0x00D8, 0x00D7, 0x0192, //
+    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA, //
+    0x00BF, 0x00AE, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB, //
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x00C1, 0x00C2, 0x00C0, //
+    0x00A9, 0x2563, 0x2551, 0x2557, 0x255D, 0x00A2, 0x00A5, 0x2510, //
+    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x00C3, 0x00E3, //
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x00A4, //
+    0x00F0, 0x00D0, 0x00CA, 0x00CB, 0x00C8, 0x0131, 0x00CD, 0x00CE, //
+    0x00CF, 0x2518, 0x250C, 0x2588, 0x2584, 0x00A6, 0x00CC, 0x2580, //
+    0x00D3, 0x00DF, 0x00D4, 0x00D2, 0x00F5, 0x00D5, 0x00B5, 0x00FE, //
+    0x00DE, 0x00DA, 0x00DB, 0x00D9, 0x00FD, 0x00DD, 0x00AF, 0x00B4, //
+    0x00B1, 0x2017, 0x00BE, 0x00B6, 0x00A7, 0x00F7, 0x00B8, 0x00B0, //
+    0x00A8, 0x00B7, 0x00B9, 0x00B3, 0x00B2, 0x25A0, 0x00A0, //
+  ];
 }

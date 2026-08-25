@@ -6,111 +6,100 @@ import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as img;
 import '../providers/printer_provider.dart';
 import '../utils/image_processor.dart';
+import '../widgets/dithering_picker.dart';
+import '../widgets/print_status_overlay.dart';
 import '../../connection/models/printer_device.dart';
 import '../../connection/providers/connection_provider.dart';
-import '../../connection/screens/connection_screen.dart';
+import '../../connection/widgets/connection_banner.dart';
 import '../../../core/constants/app_constants.dart';
-import '../widgets/print_status_overlay.dart';
+
+/// Lebar maksimum source yang disimpan di memori.
+/// 2× lebar cetak 80mm sudah lebih dari cukup untuk kualitas dithering;
+/// full-res 12MP tidak memberi manfaat & boros RAM.
+const int _maxSourceWidthPx = AppConstants.paperWidth80Px * 2; // 1152
 
 class PrintImageScreen extends StatefulWidget {
-  const PrintImageScreen({super.key, this.initialImagePath});
+  const PrintImageScreen({
+    super.key,
+    this.initialImagePath,
+    this.initialImagePaths,
+  });
 
-  /// Path gambar dari share intent (opsional)
+  /// Path gambar dari share intent (opsional) — satu file.
   final String? initialImagePath;
+
+  /// Batch gambar dari share intent multi-file (opsional).
+  final List<String>? initialImagePaths;
 
   @override
   State<PrintImageScreen> createState() => _PrintImageScreenState();
 }
 
 class _PrintImageScreenState extends State<PrintImageScreen> {
-  File? _imageFile;
-  img.Image? _sourceImage; // full-res source untuk dicetak
+  final List<String> _paths = [];
+  int _index = 0;
+
+  img.Image? _sourceImage; // downscaled ≤2× lebar cetak (hemat memory)
   Uint8List? _previewBytes; // PNG dithered untuk preview
   bool _isLoading = false;
   bool _isGeneratingPreview = false;
   DitheringAlgorithm _selectedAlgorithm = DitheringAlgorithm.floydSteinberg;
   bool _showDithered = true; // toggle original ↔ dithered preview
 
-  /// Map algoritma ke label dan deskripsi UI
-  static const Map<DitheringAlgorithm, _AlgorithmInfo> _algorithmInfo = {
-    DitheringAlgorithm.floydSteinberg: _AlgorithmInfo(
-      label: 'Floyd Steinberg',
-      description: 'Error diffusion klasik, terbaik untuk foto & screenshot',
-      icon: Icons.photo,
-    ),
-    DitheringAlgorithm.blackAndWhite: _AlgorithmInfo(
-      label: 'Black & White',
-      description: 'Simple threshold, tanpa dithering',
-      icon: Icons.contrast,
-    ),
-    DitheringAlgorithm.bayerMatrix: _AlgorithmInfo(
-      label: 'Bayer Matrix',
-      description: 'Ordered dithering dengan pola dot',
-      icon: Icons.grid_on,
-    ),
-    DitheringAlgorithm.sketch: _AlgorithmInfo(
-      label: 'Sketch',
-      description: 'Edge detection untuk efek gambar tangan',
-      icon: Icons.brush,
-    ),
-    DitheringAlgorithm.atkinson: _AlgorithmInfo(
-      label: 'Atkinson',
-      description: 'Error diffusion Apple Mac, garis tajam',
-      icon: Icons.branding_watermark,
-    ),
-    DitheringAlgorithm.burkes: _AlgorithmInfo(
-      label: 'Burkes',
-      description: 'Variasi Floyd-Steinberg dengan radius lebar',
-      icon: Icons.texture,
-    ),
-    DitheringAlgorithm.sierra: _AlgorithmInfo(
-      label: 'Sierra',
-      description: 'Error diffusion dengan radius lebih lebar',
-      icon: Icons.blur_on,
-    ),
-    DitheringAlgorithm.jarvisJudiceNinke: _AlgorithmInfo(
-      label: 'Jarvis-Judice-Ninke',
-      description: 'Terbaik untuk teks struk, lebih tajam dari Floyd-Steinberg',
-      icon: Icons.auto_fix_high,
-    ),
-    DitheringAlgorithm.stucki: _AlgorithmInfo(
-      label: 'Stucki',
-      description: 'Alternatif JJN, grain lebih halus untuk logo',
-      icon: Icons.grain,
-    ),
-  };
+  String? get _currentPath =>
+      _paths.isEmpty ? null : _paths[_index.clamp(0, _paths.length - 1)];
 
   @override
   void initState() {
     super.initState();
-    if (widget.initialImagePath != null) {
-      _loadImageFromPath(widget.initialImagePath!);
+    if (widget.initialImagePaths != null &&
+        widget.initialImagePaths!.isNotEmpty) {
+      _paths.addAll(widget.initialImagePaths!);
+    } else if (widget.initialImagePath != null) {
+      _paths.add(widget.initialImagePath!);
+    }
+    if (_paths.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _loadCurrentPath());
     }
   }
 
   // ── Image Loading ────────────────────────────────────────────────────────────
+
+  Future<void> _loadCurrentPath() async {
+    final path = _currentPath;
+    if (path == null) return;
+    await _loadImageFromPath(path);
+  }
 
   Future<void> _loadImageFromPath(String path) async {
     final file = File(path);
     if (!await file.exists()) return;
 
     setState(() {
-      _imageFile = file;
       _isLoading = true;
       _previewBytes = null;
     });
 
     try {
       final bytes = await file.readAsBytes();
-      _sourceImage = img.decodeImage(bytes);
-      if (_sourceImage != null) _triggerPreview();
+      final decoded = img.decodeImage(bytes);
+      if (decoded != null) {
+        // Downscale besar → hemat RAM tanpa mengurangi kualitas cetak.
+        _sourceImage = decoded.width > _maxSourceWidthPx
+            ? img.copyResize(
+                decoded,
+                width: _maxSourceWidthPx,
+                interpolation: img.Interpolation.cubic,
+              )
+            : decoded;
+        _triggerPreview();
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Gagal memuat gambar: $e')),
         );
       }
-      setState(() => _imageFile = null);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -124,7 +113,9 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
     final connProvider = context.read<ConnectionProvider>();
     final paperWidth =
         connProvider.activePrinter?.paperWidth ?? PrinterWidth.mm58;
-    final printWidthPx = paperWidth == PrinterWidth.mm58 ? 384 : 576;
+    final printWidthPx = paperWidth == PrinterWidth.mm58
+        ? AppConstants.paperWidth58Px
+        : AppConstants.paperWidth80Px;
 
     ImageProcessor.generatePreview(
       source: _sourceImage!,
@@ -146,12 +137,20 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
 
   Future<void> _pickImage() async {
     final source = await _showSourceDialog();
-    if (source == null) return;
+    if (source == null || !mounted) return;
 
     final picker = ImagePicker();
-    // Tidak membatasi maxWidth/maxHeight agar resolusi penuh (≥2× lebar cetak)
+    // Tidak membatasi maxWidth/maxHeight agar resolusi penuh (≥2× lebar cetak);
+    // downscale ke _maxSourceWidthPx dilakukan setelah decode.
     final picked = await picker.pickImage(source: source, imageQuality: 95);
     if (picked == null) return;
+
+    setState(() {
+      _paths
+        ..clear()
+        ..add(picked.path);
+      _index = 0;
+    });
     await _loadImageFromPath(picked.path);
   }
 
@@ -187,9 +186,35 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
       );
       return;
     }
-    await context
+
+    final ok = await context
         .read<PrinterProvider>()
         .printImage(_sourceImage!, algorithm: _selectedAlgorithm);
+
+    if (!ok || !mounted) return;
+
+    // Batch mode: lanjut ke gambar berikutnya otomatis.
+    if (_index < _paths.length - 1) {
+      setState(() {
+        _index++;
+        _sourceImage = null;
+        _previewBytes = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('✅ $_index/${_paths.length} tercetak, memuat next...'),
+        ),
+      );
+      await _loadCurrentPath();
+    } else if (_paths.length > 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('✅ Semua ${_paths.length} gambar tercetak'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      if (mounted) Navigator.of(context).pop();
+    }
   }
 
   // ── Build ────────────────────────────────────────────────────────────────────
@@ -197,7 +222,11 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Cetak Gambar')),
+      appBar: AppBar(
+        title: Text(_paths.length > 1
+            ? 'Cetak Gambar (${_index + 1}/${_paths.length})'
+            : 'Cetak Gambar'),
+      ),
       body: Stack(
         children: [
           _buildBody(),
@@ -214,10 +243,10 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
     return ListView(
       padding: const EdgeInsets.all(AppConstants.defaultPadding),
       children: [
-        _buildConnectionBanner(),
+        const ConnectionBanner(),
         const SizedBox(height: 12),
         _buildPreviewArea(),
-        if (_imageFile != null) ...[
+        if (_currentPath != null) ...[
           const SizedBox(height: 16),
           _buildAlgorithmSelector(),
           const SizedBox(height: 16),
@@ -233,82 +262,21 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
 
   // ── Widgets ──────────────────────────────────────────────────────────────────
 
-  Widget _buildConnectionBanner() {
-    return Consumer<ConnectionProvider>(
-      builder: (_, provider, __) {
-        if (provider.isConnected) return const SizedBox.shrink();
-
-        if (provider.isReconnecting) {
-          return _Banner(
-            color: Colors.orange.shade50,
-            borderColor: Colors.orange.shade200,
-            child: Row(
-              children: [
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Menghubungkan ke ${provider.reconnectingName}...',
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
-
-        return _Banner(
-          color: Colors.amber.shade50,
-          borderColor: Colors.amber.shade200,
-          child: Row(
-            children: [
-              Icon(Icons.print_disabled,
-                  color: Colors.amber.shade700, size: 20),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Printer belum terhubung',
-                  style: TextStyle(
-                      color: Colors.amber.shade800,
-                      fontWeight: FontWeight.w500),
-                ),
-              ),
-              TextButton(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const ConnectionScreen()),
-                ),
-                child: const Text('Hubungkan'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
   Widget _buildPreviewArea() {
     return GestureDetector(
       onTap: _pickImage,
       child: Container(
         height: 280,
         decoration: BoxDecoration(
-          color: Colors.grey.shade100,
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color:
-                Theme.of(context).colorScheme.primary.withValues(alpha: 0.4),
+            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.4),
             width: 2,
           ),
         ),
-        child: _imageFile != null
-            ? _buildPreviewContent()
-            : _buildPickerHint(),
+        child:
+            _currentPath != null ? _buildPreviewContent() : _buildPickerHint(),
       ),
     );
   }
@@ -329,31 +297,32 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
               // Preview original dengan grayscale filter
               : ColorFiltered(
                   colorFilter: const ColorFilter.matrix([
-                    0.2126, 0.7152, 0.0722, 0, 0,
-                    0.2126, 0.7152, 0.0722, 0, 0,
-                    0.2126, 0.7152, 0.0722, 0, 0,
-                    0,      0,      0,      1, 0,
+                    0.2126, 0.7152, 0.0722, 0, 0, //
+                    0.2126, 0.7152, 0.0722, 0, 0, //
+                    0.2126, 0.7152, 0.0722, 0, 0, //
+                    0, 0, 0, 1, 0,
                   ]),
-                  child: Image.file(_imageFile!, fit: BoxFit.contain),
+                  child: Image.file(File(_currentPath!), fit: BoxFit.contain),
                 ),
         ),
 
         // Loading overlay saat generate preview
-        if (_isGeneratingPreview)
+        if (_isGeneratingPreview || _isLoading)
           Container(
             decoration: BoxDecoration(
-              color: Colors.black38,
+              color: Theme.of(context).colorScheme.scrim.withValues(alpha: 0.4),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: const Center(
+            child: Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  CircularProgressIndicator(color: Colors.white),
-                  SizedBox(height: 8),
-                  Text('Memproses preview...',
-                      style:
-                          TextStyle(color: Colors.white, fontSize: 12)),
+                  const CircularProgressIndicator(color: Colors.white),
+                  const SizedBox(height: 8),
+                  Text(
+                    _isLoading ? 'Memuat...' : 'Memproses preview...',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
                 ],
               ),
             ),
@@ -376,16 +345,15 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
             bottom: 8,
             left: 8,
             child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: Colors.black54,
+                color:
+                    Theme.of(context).colorScheme.scrim.withValues(alpha: 0.6),
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(
                 _showDithered ? 'Preview Cetak' : 'Gambar Asli',
-                style:
-                    const TextStyle(color: Colors.white, fontSize: 11),
+                style: const TextStyle(color: Colors.white, fontSize: 11),
               ),
             ),
           ),
@@ -394,23 +362,24 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
   }
 
   Widget _buildPickerHint() {
+    final onSurface = Theme.of(context).colorScheme.onSurfaceVariant;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Icon(Icons.add_photo_alternate_outlined,
-            size: 64, color: Colors.grey.shade400),
+            size: 64, color: onSurface.withValues(alpha: 0.5)),
         const SizedBox(height: 12),
         Text('Tap untuk pilih gambar',
-            style: TextStyle(color: Colors.grey.shade500, fontSize: 16)),
+            style: TextStyle(color: onSurface, fontSize: 16)),
         const SizedBox(height: 4),
         Text('Dari galeri atau kamera',
-            style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
+            style: TextStyle(
+                color: onSurface.withValues(alpha: 0.6), fontSize: 13)),
       ],
     );
   }
 
   Widget _buildAlgorithmSelector() {
-    final info = _algorithmInfo[_selectedAlgorithm]!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -426,8 +395,7 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
             const Spacer(),
             if (_previewBytes != null)
               TextButton.icon(
-                onPressed: () =>
-                    setState(() => _showDithered = !_showDithered),
+                onPressed: () => setState(() => _showDithered = !_showDithered),
                 icon: Icon(
                     _showDithered ? Icons.visibility_off : Icons.visibility,
                     size: 16),
@@ -439,80 +407,25 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
           ],
         ),
         const SizedBox(height: 8),
-        // Selected algorithm card with tap to change
-        _AlgorithmCard(
-          icon: info.icon,
-          label: info.label,
-          description: info.description,
+        AlgorithmCard(
+          algorithm: _selectedAlgorithm,
           onTap: _showAlgorithmPicker,
         ),
       ],
     );
   }
 
-  void _showAlgorithmPicker() {
-    showModalBottomSheet(
+  Future<void> _showAlgorithmPicker() async {
+    final selected = await showDitheringAlgorithmPicker(
       context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                child: Row(
-                  children: [
-                    Text(
-                      'APPLY IMAGE EFFECT',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.close),
-                      onPressed: () => Navigator.pop(ctx),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              ...DitheringAlgorithm.values.map((alg) {
-              final info = _algorithmInfo[alg]!;
-              final isSelected = alg == _selectedAlgorithm;
-              return ListTile(
-                leading: Icon(
-                  info.icon,
-                  color: isSelected
-                      ? Theme.of(context).colorScheme.primary
-                      : Colors.grey,
-                ),
-                title: Text(info.label),
-                trailing: isSelected
-                    ? Icon(Icons.check,
-                        color: Theme.of(context).colorScheme.primary)
-                    : null,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  if (alg != _selectedAlgorithm) {
-                    setState(() {
-                      _selectedAlgorithm = alg;
-                      _previewBytes = null;
-                    });
-                    _triggerPreview();
-                  }
-                },
-              );
-            }),
-            const SizedBox(height: 8),
-            ],
-          ),
-        ),
-      ),
+      current: _selectedAlgorithm,
     );
+    if (selected == null || selected == _selectedAlgorithm) return;
+    setState(() {
+      _selectedAlgorithm = selected;
+      _previewBytes = null;
+    });
+    _triggerPreview();
   }
 
   Widget _buildPrintButton() {
@@ -522,7 +435,8 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
         final canPrint = connProvider.isConnected &&
             !provider.isPrinting &&
             !_isLoading &&
-            !_isGeneratingPreview;
+            !_isGeneratingPreview &&
+            _sourceImage != null;
 
         return SizedBox(
           width: double.infinity,
@@ -539,11 +453,13 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
             label: Text(
               provider.isPrinting
                   ? 'Mencetak...'
-                  : _isGeneratingPreview
+                  : _isGeneratingPreview || _isLoading
                       ? 'Memproses...'
                       : !connProvider.isConnected
                           ? 'Hubungkan Printer Dulu'
-                          : 'Cetak Gambar',
+                          : _paths.length > 1
+                              ? 'Cetak Gambar (${_index + 1}/${_paths.length})'
+                              : 'Cetak Gambar',
             ),
           ),
         );
@@ -552,8 +468,9 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
   }
 
   Widget _buildTips() {
+    final scheme = Theme.of(context).colorScheme;
     return Card(
-      color: Colors.blue.shade50,
+      color: scheme.surfaceContainerHighest,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -561,13 +478,11 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
           children: [
             Row(
               children: [
-                Icon(Icons.info_outline,
-                    color: Colors.blue.shade700, size: 18),
+                Icon(Icons.info_outline, color: scheme.primary, size: 18),
                 const SizedBox(width: 8),
                 Text('Tips Cetak Gambar',
                     style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Colors.blue.shade700)),
+                        fontWeight: FontWeight.bold, color: scheme.primary)),
               ],
             ),
             const SizedBox(height: 8),
@@ -576,102 +491,6 @@ class _PrintImageScreenState extends State<PrintImageScreen> {
             const Text(
                 '• Preview Cetak menampilkan hasil dithering sesungguhnya'),
             const Text('• Resolusi sumber otomatis disesuaikan ke printer'),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ── Helper Widgets ────────────────────────────────────────────────────────────
-
-class _Banner extends StatelessWidget {
-  const _Banner({
-    required this.color,
-    required this.borderColor,
-    required this.child,
-  });
-
-  final Color color;
-  final Color borderColor;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: borderColor),
-      ),
-      child: child,
-    );
-  }
-}
-
-class _AlgorithmInfo {
-  final String label;
-  final String description;
-  final IconData icon;
-
-  const _AlgorithmInfo({
-    required this.label,
-    required this.description,
-    required this.icon,
-  });
-}
-
-class _AlgorithmCard extends StatelessWidget {
-  const _AlgorithmCard({
-    required this.icon,
-    required this.label,
-    required this.description,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final String description;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: color, size: 28),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                      color: color,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    description,
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right, color: Colors.grey.shade400),
           ],
         ),
       ),
