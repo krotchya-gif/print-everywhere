@@ -23,10 +23,8 @@ dependencies:
   image: ^4.1.7
 
   # Barcode & QR Code
+  # qr_flutter hanya dipakai untuk preview label QR (print_label_screen).
   qr_flutter: ^4.1.0
-
-  # Screenshot / Preview
-  screenshot: ^2.1.0
 
   # USB OTG
   usb_serial: ^0.5.0
@@ -52,11 +50,10 @@ dependencies:
   # Deep Link / URI Scheme handler (integrasi dengan KasirToko)
   app_links: ^6.4.0
 
-  # Background Service untuk print tanpa buka aplikasi
-  flutter_background_service: ^5.1.0
-
-  # System Alert Window untuk dialog popup di atas aplikasi lain
-  system_alert_window: ^2.0.4
+  # CATATAN: background print service & system alert dialog diimplementasikan
+  # dengan custom MethodChannel/EventChannel native (Kotlin) — lihat
+  # android/app/src/main/kotlin/. Package flutter_background_service dan
+  # system_alert_window TIDAK dipakai.
 
   # UI extras
   cupertino_icons: ^1.0.8
