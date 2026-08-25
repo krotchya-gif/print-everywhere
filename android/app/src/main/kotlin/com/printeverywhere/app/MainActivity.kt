@@ -1,4 +1,4 @@
-package com.example.thermal_printer_app
+package com.printeverywhere.app
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,41 +15,47 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     companion object {
-        const val CHANNEL = "com.example.thermal_printer_app/print_service"
-        const val EVENT_CHANNEL = "com.example.thermal_printer_app/print_events"
+        const val CHANNEL = "com.printeverywhere.app/print_service"
+        const val EVENT_CHANNEL = "com.printeverywhere.app/print_events"
         const val TAG = "MainActivity"
     }
     
     private var printEventSink: EventChannel.EventSink? = null
     private lateinit var printReceiver: BroadcastReceiver
-    
+
+    // Queue event print ketika Flutter belum listen (sink null).
+    // Di-flush saat Flutter mulai listen — mencegah command hilang.
+    private val pendingEvents = mutableListOf<Map<String, Any?>>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
+
         // Register broadcast receiver for print commands from SystemAlertService
         printReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == "com.example.thermal_printer_app.PRINT_COMMAND") {
+                if (intent?.action == "com.printeverywhere.app.PRINT_COMMAND") {
                     val address = intent.getStringExtra("address") ?: ""
                     val type = intent.getStringExtra("type") ?: ""
                     val data = intent.getStringExtra("data") ?: ""
-                    
+                    val charset = intent.getStringExtra("charset") ?: "utf-8"
+
                     Log.d(TAG, "Received print command for $address")
-                    
-                    // Send to Flutter via EventChannel
-                    printEventSink?.success(mapOf(
+
+                    dispatchPrintEvent(mapOf(
                         "type" to "print_command",
                         "address" to address,
                         "printerType" to type,
-                        "data" to data
+                        "data" to data,
+                        "charset" to charset
                     ))
                 }
             }
         }
         
-        val filter = IntentFilter("com.example.thermal_printer_app.PRINT_COMMAND")
+        val filter = IntentFilter("com.printeverywhere.app.PRINT_COMMAND")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(printReceiver, filter, Context.RECEIVER_EXPORTED)
+            // NOT_EXPORTED: hanya broadcast dari app ini sendiri yang diterima.
+            registerReceiver(printReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(printReceiver, filter)
         }
@@ -79,6 +85,28 @@ class MainActivity : FlutterActivity() {
                 "isServiceRunning" -> {
                     result.success(PrintForegroundService.isRunning)
                 }
+                "getAndroidSdkInt" -> {
+                    result.success(Build.VERSION.SDK_INT)
+                }
+                "getFilesDir" -> {
+                    // Untuk file logger rotatif (tanpa dependency path_provider).
+                    result.success(filesDir.absolutePath)
+                }
+                "openUrl" -> {
+                    // Buka URL eksternal (mis. unduh APK update) tanpa plugin.
+                    val url = call.argument<String>("url") ?: ""
+                    try {
+                        val intent = Intent(
+                            Intent.ACTION_VIEW,
+                            android.net.Uri.parse(url)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "openUrl gagal: ${e.message}")
+                        result.success(false)
+                    }
+                }
                 "canDrawOverlays" -> {
                     result.success(canDrawOverlays())
                 }
@@ -106,12 +134,32 @@ class MainActivity : FlutterActivity() {
         ).setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 printEventSink = events
+
+                // Flush event yang sempat masuk sebelum Flutter siap
+                val queued = synchronized(pendingEvents) {
+                    val copy = pendingEvents.toList()
+                    pendingEvents.clear()
+                    copy
+                }
+                queued.forEach { events?.success(it) }
+                if (queued.isNotEmpty()) Log.d(TAG, "Flushed ${queued.size} pending print events")
             }
-            
+
             override fun onCancel(arguments: Any?) {
                 printEventSink = null
             }
         })
+    }
+
+    /** Kirim event ke Flutter, atau simpan di queue bila sink belum siap. */
+    private fun dispatchPrintEvent(event: Map<String, Any?>) {
+        val sink = printEventSink
+        if (sink != null) {
+            sink.success(event)
+        } else {
+            synchronized(pendingEvents) { pendingEvents.add(event) }
+            Log.w(TAG, "Event sink null — event queued (${pendingEvents.size} total)")
+        }
     }
     
     private fun startPrintService(printerName: String, printerAddress: String, printerType: String) {
@@ -135,10 +183,14 @@ class MainActivity : FlutterActivity() {
         val intent = Intent(this, PrintForegroundService::class.java).apply {
             action = PrintForegroundService.ACTION_STOP
         }
-        startService(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
         Log.d(TAG, "Print service stopped")
     }
-    
+
     private fun showPrintDialog(printerName: String, printerAddress: String, printerType: String, printData: String) {
         val intent = Intent(this, SystemAlertService::class.java).apply {
             action = SystemAlertService.ACTION_SHOW_DIALOG
@@ -147,7 +199,11 @@ class MainActivity : FlutterActivity() {
             putExtra(SystemAlertService.EXTRA_PRINTER_TYPE, printerType)
             putExtra(SystemAlertService.EXTRA_PRINT_DATA, printData)
         }
-        startService(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
         Log.d(TAG, "Print dialog shown")
     }
     

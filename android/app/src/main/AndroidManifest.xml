@@ -33,7 +33,10 @@
     <!-- ===== BACKGROUND PRINT SERVICE ===== -->
     <!-- Foreground Service untuk background printing -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- FGS type connectedDevice (printer BT/USB attached) - Android 14+ -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- FGS type specialUse untuk overlay dialog print - Android 14+ -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- System Alert Window untuk popup dialog di atas aplikasi lain -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -43,7 +46,8 @@
     <application
         android:label="Print Everywhere"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round">
 
         <activity
             android:name=".MainActivity"
@@ -62,14 +66,6 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-
-            <!-- Deep Link: myprinter://print?charset=utf-8&text=... -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="myprinter" />
             </intent-filter>
 
             <!-- USB Device Attach Intent -->
@@ -101,26 +97,52 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
-            <!-- Open With: buka file gambar/dokumen dari file manager atau galeri -->
+            <!-- Open With: buka file gambar/dokumen dari file manager atau galeri.
+                 Hanya mime yang memang didukung app — jangan */* global (hijack risk). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="*/*" android:scheme="content" />
+                <data android:mimeType="image/*" android:scheme="content" />
+                <data android:mimeType="application/pdf" android:scheme="content" />
+            </intent-filter>
+        </activity>
+
+        <!-- Deep Link trampoline: myprinter://print?charset=utf-8&text=...
+             Transparan + noHistory: jika service aktif, forward payload ke
+             PrintForegroundService TANPA membuka app; jika tidak, buka MainActivity. -->
+        <activity
+            android:name=".DeepLinkTrampolineActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:configChanges="orientation|keyboardHidden|screenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="myprinter" />
             </intent-filter>
         </activity>
 
         <!-- Background Print Service -->
         <service
             android:name=".PrintForegroundService"
-            android:foregroundServiceType="dataSync"
+            android:foregroundServiceType="connectedDevice"
             android:exported="false"
             android:enabled="true" />
 
-        <!-- System Alert Service -->
+        <!-- System Alert Service (overlay dialog print) -->
         <service
             android:name=".SystemAlertService"
+            android:foregroundServiceType="specialUse"
             android:exported="false"
-            android:enabled="true" />
+            android:enabled="true">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Print overlay dialog shown above other apps for user confirmation before sending data to thermal printer" />
+        </service>
 
         <!-- Don't delete the meta-data below. This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

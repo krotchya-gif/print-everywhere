@@ -1,3 +1,6 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -5,9 +8,19 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// ─── Release signing (key.properties di-gitignore) ────────────────────────────
+// Fallback ke debug signing bila key.properties tidak ada (build lokal/dev).
+val keystoreProperties = Properties().apply {
+    val f = rootProject.file("key.properties")
+    if (f.exists()) load(FileInputStream(f))
+}
+val hasReleaseKeystore = keystoreProperties.isNotEmpty()
+
 android {
-    namespace = "com.example.thermal_printer_app"
-    compileSdk = flutter.compileSdkVersion
+    namespace = "com.printeverywhere.app"
+    // Pin eksplisit — jangan ikut flutter.* mentah agar perilaku FGS stabil
+    // antar upgrade Flutter.
+    compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     compileOptions {
@@ -20,23 +33,36 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.thermal_printer_app"
-        minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        applicationId = "com.printeverywhere.app"
+        minSdk = 24
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        
+
         // MultiDex support untuk apps dengan banyak dependencies
         multiDexEnabled = true
     }
 
-    // ═════════════════════════════════════════════════════════════════════════════
-    // APK SIZE OPTIMIZATION
-    // ═════════════════════════════════════════════════════════════════════════════
-    
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = keystoreProperties["storeFile"]?.let { file(it as String) }
+                storePassword = keystoreProperties["storePassword"] as String
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("WARNING: key.properties tidak ditemukan — release APK pakai DEBUG signing!")
+                signingConfigs.getByName("debug")
+            }
+
             
             // Enable code shrinking, obfuscation, and optimization
             isMinifyEnabled = true
