@@ -9,6 +9,8 @@ build/
 
 # Android
 android/.gradle/
+.android-sdk/
+key.properties
 android/app/debug
 android/app/profile
 android/app/release
@@ -35,6 +37,10 @@ Thumbs.db
 
 # Test coverage
 coverage/
+
+# Test & dokumentasi — lokal saja, tidak dipublikasikan
+/test/
+/docs/
 
 # Lainnya
 *.log
